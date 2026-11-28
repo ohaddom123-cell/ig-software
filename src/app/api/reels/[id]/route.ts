@@ -7,11 +7,27 @@ import { reelItems } from "@/db/schema";
 import { jsonError, zodError } from "@/lib/api-utils";
 import { triggerReelWorker } from "@/lib/reels/triggerWorker";
 import { recordTriggerFailure } from "@/lib/reels/jobQueue";
+import { CaptionEditError, requestCaptionRerender } from "@/lib/reels/editCaptions";
 import { storage } from "@/lib/storage";
 
 const actionSchema = z.object({
-  action: z.enum(["approve", "reject", "reprocess"]),
+  action: z.enum(["approve", "reject", "reprocess", "edit_captions"]),
+  /** edit_captions only: the new text for each saved caption, in order. */
+  texts: z.array(z.string().max(500)).optional(),
 });
+
+function startWorker(id: string) {
+  after(() => {
+    triggerReelWorker().catch((err) => {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      console.error(`Failed to trigger reel worker for ${id}:`, err);
+      recordTriggerFailure(
+        id,
+        `Still queued — the last attempt to start processing failed (${message}). It will retry automatically.`,
+      ).catch(() => {});
+    });
+  });
+}
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -52,6 +68,18 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json(row);
   }
 
+  if (parsed.data.action === "edit_captions") {
+    if (!parsed.data.texts) return jsonError("texts is required to edit captions");
+    try {
+      const row = await requestCaptionRerender(id, parsed.data.texts);
+      startWorker(id);
+      return NextResponse.json(row);
+    } catch (err) {
+      if (err instanceof CaptionEditError) return jsonError(err.message, err.status);
+      throw err;
+    }
+  }
+
   if (parsed.data.action === "reject") {
     const [row] = await db
       .update(reelItems)
@@ -78,16 +106,6 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     .where(eq(reelItems.id, id))
     .returning();
 
-  after(() => {
-    triggerReelWorker().catch((err) => {
-      const message = err instanceof Error ? err.message : "Unknown error";
-      console.error(`Failed to trigger reel worker for reprocessing ${id}:`, err);
-      recordTriggerFailure(
-        id,
-        `Still queued — the last attempt to start processing failed (${message}). It will retry automatically.`,
-      ).catch(() => {});
-    });
-  });
-
+  startWorker(id);
   return NextResponse.json(row);
 }

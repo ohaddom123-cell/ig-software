@@ -16,6 +16,9 @@ export interface StorageProvider {
   /** Downloads a previously uploaded object to a local path. */
   download(key: string, bucket: StorageBucket, localPath: string): Promise<void>;
 
+  /** Deletes an object. */
+  remove(key: string, bucket: StorageBucket): Promise<void>;
+
   /** A time-limited URL for reading an object. Buckets are private, so
    * this is the only supported way to actually view/download a file —
    * never assume a stored URL is still valid. */
