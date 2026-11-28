@@ -94,9 +94,10 @@ export async function processReelItem(reelId: string): Promise<void> {
 
     const result = await renderReel({
       rawFootagePath,
-      // Classic TikTok-style captions: plain white text, with whichever
-      // word is currently being spoken highlighted in yellow.
-      highlightColor: "#facc15",
+      // All-white captions. Each caption is a whole sentence (one token —
+      // see transcribe.ts), so a distinct highlight color would tint the
+      // entire line while it's spoken rather than a single word.
+      highlightColor: "#ffffff",
       textColor: "#ffffff",
       language: "he",
       whisperModel: WHISPER_MODEL,
