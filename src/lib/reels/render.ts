@@ -106,45 +106,79 @@ export async function renderReel(options: RenderReelOptions): Promise<RenderReel
     });
     const captions = remapCaptionsToTrimmedTimeline(rawCaptions, keepSegments);
 
-    onProgress?.("bundling composition", 0.6);
-    const serveUrl = await bundle({
-      entryPoint: path.join(process.cwd(), "remotion", "index.ts"),
-    });
-
-    const localFileServer = await serveLocalFile(rawFootagePath);
-    try {
-      const inputProps: CaptionedReelProps = {
-        videoSrc: localFileServer.url,
-        keepSegments,
-        captions,
-        highlightColor,
-        textColor,
-      };
-
-      onProgress?.("selecting composition", 0.7);
-      const composition = await selectComposition({
-        serveUrl,
-        id: "CaptionedReel",
-        inputProps,
-      });
-
-      onProgress?.("rendering", 0.75);
-      await renderMedia({
-        composition,
-        serveUrl,
-        codec: "h264",
-        outputLocation: outputPath,
-        inputProps,
-        onProgress: ({ progress }) => onProgress?.("rendering", 0.75 + progress * 0.25),
-      });
-    } finally {
-      await localFileServer.close();
-    }
+    await renderComposition({ rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, onProgress });
 
     onProgress?.("done", 1);
     return { outputPath, keepSegments, captions };
   } catch (err) {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     throw err;
+  }
+}
+
+export interface RerenderReelOptions {
+  rawFootagePath: string;
+  keepSegments: RenderReelResult["keepSegments"];
+  captions: RenderReelResult["captions"];
+  highlightColor: string;
+  textColor: string;
+  onProgress?: (step: string, fraction: number) => void;
+}
+
+/**
+ * Renders again from the cut points and captions an earlier run saved,
+ * skipping silence detection and transcription — used after someone edits
+ * the captions, so their edits are what ends up on screen.
+ */
+export async function rerenderReel(options: RerenderReelOptions): Promise<RenderReelResult> {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "ig-software-reel-"));
+  const outputPath = path.join(workDir, "output.mp4");
+
+  try {
+    await renderComposition({ ...options, outputPath });
+    options.onProgress?.("done", 1);
+    return { outputPath, keepSegments: options.keepSegments, captions: options.captions };
+  } catch (err) {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function renderComposition(options: RerenderReelOptions & { outputPath: string }): Promise<void> {
+  const { rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, onProgress } = options;
+
+  onProgress?.("bundling composition", 0.6);
+  const serveUrl = await bundle({
+    entryPoint: path.join(process.cwd(), "remotion", "index.ts"),
+  });
+
+  const localFileServer = await serveLocalFile(rawFootagePath);
+  try {
+    const inputProps: CaptionedReelProps = {
+      videoSrc: localFileServer.url,
+      keepSegments,
+      captions,
+      highlightColor,
+      textColor,
+    };
+
+    onProgress?.("selecting composition", 0.7);
+    const composition = await selectComposition({
+      serveUrl,
+      id: "CaptionedReel",
+      inputProps,
+    });
+
+    onProgress?.("rendering", 0.75);
+    await renderMedia({
+      composition,
+      serveUrl,
+      codec: "h264",
+      outputLocation: outputPath,
+      inputProps,
+      onProgress: ({ progress }) => onProgress?.("rendering", 0.75 + progress * 0.25),
+    });
+  } finally {
+    await localFileServer.close();
   }
 }

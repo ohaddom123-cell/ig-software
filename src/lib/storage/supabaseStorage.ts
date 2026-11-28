@@ -68,6 +68,14 @@ export const supabaseStorage: StorageProvider = {
     await fs.promises.writeFile(localPath, buffer);
   },
 
+  async remove(key, bucket) {
+    const client = getClient();
+    const { error } = await client.storage.from(bucket).remove([key]);
+    if (error) {
+      throw new Error(`Supabase Storage delete failed (bucket=${bucket}, key=${key}): ${error.message}`);
+    }
+  },
+
   async getSignedUrl(key, bucket, expiresInSeconds = DEFAULT_SIGNED_URL_TTL_SECONDS) {
     const client = getClient();
     const { data, error } = await client.storage.from(bucket).createSignedUrl(key, expiresInSeconds);

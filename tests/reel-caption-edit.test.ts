@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { createTikTokStyleCaptions } from "@remotion/captions";
+import { db } from "@/db/client";
+import { reelItems } from "@/db/schema";
+import { createTestClient } from "./helpers";
+import { applyCaptionEdits, CaptionEditError, requestCaptionRerender } from "@/lib/reels/editCaptions";
+import { claimNextReelJob } from "@/lib/reels/jobQueue";
+
+const caption = (text: string, startMs: number, endMs: number) => ({
+  text,
+  startMs,
+  endMs,
+  timestampMs: null,
+  confidence: null,
+});
+
+// Shaped like transcribeToCaptions output: whole sentences, the first trimmed,
+// the rest keeping whisper's leading space.
+const saved = [caption("שלום לכולם", 0, 2000), caption(" זה שוק", 2000, 4500), caption(" תודה רבה", 4500, 6000)];
+
+async function readyReel(overrides: Partial<typeof reelItems.$inferInsert> = {}) {
+  const client = await createTestClient();
+  const [row] = await db
+    .insert(reelItems)
+    .values({
+      clientId: client.id,
+      rawFootageUrl: "https://example.com/raw.mp4",
+      status: "ready_for_review",
+      keepSegments: [{ startMs: 0, endMs: 6000 }],
+      captions: saved,
+      outputStorageKey: "client/reel-1.mp4",
+      claimedBy: "old-worker",
+      retryCount: 2,
+      ...overrides,
+    })
+    .returning();
+  return row!;
+}
+
+describe("applyCaptionEdits", () => {
+  it("replaces text but keeps each caption's timing and leading space", () => {
+    const edited = applyCaptionEdits(saved, ["שלום לכולם", "זה שוק מטורף", "תודה רבה"]);
+    expect(edited[1]).toEqual(caption(" זה שוק מטורף", 2000, 4500));
+    expect(edited.map((c) => [c.startMs, c.endMs])).toEqual([
+      [0, 2000],
+      [2000, 4500],
+      [4500, 6000],
+    ]);
+  });
+
+  it("still renders one on-screen page per caption after editing", () => {
+    const edited = applyCaptionEdits(saved, ["  שלום  ", "זה שוק", "תודה רבה"]);
+    const { pages } = createTikTokStyleCaptions({ captions: edited, combineTokensWithinMilliseconds: 900 });
+    expect(pages).toHaveLength(3);
+  });
+
+  it("drops captions whose text was cleared", () => {
+    const edited = applyCaptionEdits(saved, ["שלום לכולם", "זה שוק", "   "]);
+    expect(edited.map((c) => c.text)).toEqual(["שלום לכולם", " זה שוק"]);
+  });
+
+  it("rejects a list that doesn't line up with the saved captions", () => {
+    expect(() => applyCaptionEdits(saved, ["only one"])).toThrow(CaptionEditError);
+  });
+});
+
+describe("requestCaptionRerender", () => {
+  it("saves the edits and puts the reel back in the worker's queue", async () => {
+    const reel = await readyReel();
+
+    const row = await requestCaptionRerender(reel.id, ["שלום לכולם", "זה שוק מטורף", ""]);
+
+    expect(row.status).toBe("uploaded");
+    expect(row.captions!.map((c) => c.text)).toEqual(["שלום לכולם", " זה שוק מטורף"]);
+    expect(row.keepSegments).toEqual(reel.keepSegments);
+    expect(row.outputStorageKey).toBe("client/reel-1.mp4");
+    expect(row.retryCount).toBe(0);
+
+    const claimed = await claimNextReelJob("worker-b");
+    expect(claimed?.id).toBe(reel.id);
+  });
+
+  it("refuses a reel that isn't ready for review", async () => {
+    const reel = await readyReel({ status: "approved" });
+    await expect(requestCaptionRerender(reel.id, ["a", "b", "c"])).rejects.toMatchObject({ status: 409 });
+
+    const [unchanged] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
+    expect(unchanged!.captions).toEqual(saved);
+  });
+
+  it("refuses a reel with no saved captions", async () => {
+    const reel = await readyReel({ captions: null });
+    await expect(requestCaptionRerender(reel.id, [])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("returns 404 for an unknown reel", async () => {
+    await expect(
+      requestCaptionRerender("00000000-0000-0000-0000-000000000000", []),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+});

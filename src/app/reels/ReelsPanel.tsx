@@ -23,7 +23,13 @@ interface ReelItem {
   progressStage: string;
   errorMessage: string;
   signedOutputUrl: string | null;
+  captions: { text: string; startMs: number }[] | null;
   createdAt: string;
+}
+
+function formatTimestamp(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000);
+  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -162,6 +168,40 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
     if (res.ok) await load();
   }
 
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftTexts, setDraftTexts] = useState<string[]>([]);
+  const [savingCaptions, setSavingCaptions] = useState(false);
+  const [captionError, setCaptionError] = useState<string | null>(null);
+
+  function startEditing(item: ReelItem) {
+    setEditingId(item.id);
+    setDraftTexts((item.captions ?? []).map((c) => c.text.trim()));
+    setCaptionError(null);
+  }
+
+  async function saveCaptions(id: string) {
+    setSavingCaptions(true);
+    setCaptionError(null);
+    try {
+      const res = await fetch(`/api/reels/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "edit_captions", texts: draftTexts }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setCaptionError(data.error ?? "Couldn't save the captions.");
+        return;
+      }
+      setEditingId(null);
+      await load();
+    } catch (err) {
+      setCaptionError(err instanceof Error ? err.message : "Network error.");
+    } finally {
+      setSavingCaptions(false);
+    }
+  }
+
   return (
     <div>
       <form onSubmit={handleSubmit} className="mt-6 flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-4">
@@ -269,6 +309,50 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
                 />
               )}
 
+              {editingId === item.id && (
+                <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-600">
+                    Fix any wrong words, then save. Clear a line to remove that caption. The video re-renders with your
+                    text in a few minutes.
+                  </p>
+                  <ol className="mt-2 space-y-2">
+                    {draftTexts.map((text, index) => (
+                      <li key={index} className="flex items-center gap-2">
+                        <span className="w-10 shrink-0 text-xs tabular-nums text-slate-500">
+                          {formatTimestamp(item.captions?.[index]?.startMs ?? 0)}
+                        </span>
+                        <input
+                          dir="rtl"
+                          value={text}
+                          onChange={(e) =>
+                            setDraftTexts((prev) => prev.map((t, i) => (i === index ? e.target.value : t)))
+                          }
+                          aria-label={`Caption ${index + 1}`}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
+                        />
+                      </li>
+                    ))}
+                  </ol>
+                  {captionError && <p className="mt-2 text-xs text-red-600">{captionError}</p>}
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      onClick={() => saveCaptions(item.id)}
+                      disabled={savingCaptions}
+                      className="rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                    >
+                      {savingCaptions ? "Saving…" : "Save and re-render"}
+                    </button>
+                    <button
+                      onClick={() => setEditingId(null)}
+                      disabled={savingCaptions}
+                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="mt-3 flex gap-2">
                 {item.status === "ready_for_review" && (
                   <>
@@ -284,6 +368,14 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
                     >
                       Reject
                     </button>
+                    {item.captions && editingId !== item.id && (
+                      <button
+                        onClick={() => startEditing(item)}
+                        className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+                      >
+                        Edit captions
+                      </button>
+                    )}
                   </>
                 )}
                 {item.status === "failed" && (

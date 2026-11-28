@@ -4,7 +4,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { clients, reelItems } from "@/db/schema";
-import { renderReel } from "./render";
+import { renderReel, rerenderReel } from "./render";
 import { storage } from "@/lib/storage";
 import { reportProgress, markFailed } from "./jobQueue";
 import { assertFootageUrlIsSafe } from "./validateFootageUrl";
@@ -92,16 +92,14 @@ export async function processReelItem(reelId: string): Promise<void> {
         })()
       : await downloadFromUrl(reel.rawFootageUrl, workDir);
 
-    const result = await renderReel({
+    const renderOptions = {
       rawFootagePath,
       // All-white captions. Each caption is a whole sentence (one token —
       // see transcribe.ts), so a distinct highlight color would tint the
       // entire line while it's spoken rather than a single word.
       highlightColor: "#ffffff",
       textColor: "#ffffff",
-      language: "he",
-      whisperModel: WHISPER_MODEL,
-      onProgress: async (step) => {
+      onProgress: async (step: string) => {
         const stageMap: Record<string, (typeof reelItems.$inferSelect)["status"]> = {
           probing: "downloading",
           "detecting silences": "editing",
@@ -115,12 +113,22 @@ export async function processReelItem(reelId: string): Promise<void> {
         const status = stageMap[step] ?? "rendering";
         await reportProgress(reelId, status, step).catch(() => {});
       },
-    });
+    };
+
+    // Saved cut points and captions mean this reel was rendered before and
+    // sent back after a caption edit (see editCaptions.ts): re-transcribing
+    // would throw the edits away.
+    const result =
+      reel.keepSegments && reel.captions
+        ? await rerenderReel({ ...renderOptions, keepSegments: reel.keepSegments, captions: reel.captions })
+        : await renderReel({ ...renderOptions, language: "he", whisperModel: WHISPER_MODEL });
 
     await reportProgress(reelId, "uploading", "uploading finished video");
+    // A new key per render, so the review page can't be served a cached copy
+    // of the previous render after a caption edit.
     const { key: outputStorageKey } = await storage.upload(
       result.outputPath,
-      `${client.id}/${reelId}.mp4`,
+      `${client.id}/${reelId}-${Date.now()}.mp4`,
       "reel-output",
     );
 
@@ -152,6 +160,12 @@ export async function processReelItem(reelId: string): Promise<void> {
         updatedAt: new Date(),
       })
       .where(eq(reelItems.id, reelId));
+
+    if (reel.outputStorageKey && reel.outputStorageKey !== outputStorageKey) {
+      await storage.remove(reel.outputStorageKey, "reel-output").catch((err) => {
+        console.warn(`Couldn't delete the previous render ${reel.outputStorageKey}:`, err);
+      });
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error during processing";
     await markFailed(reelId, message);
