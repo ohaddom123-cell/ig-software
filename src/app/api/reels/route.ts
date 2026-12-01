@@ -6,7 +6,7 @@ import { db } from "@/db/client";
 import { reelItems } from "@/db/schema";
 import { jsonError, zodError } from "@/lib/api-utils";
 import { triggerReelWorker } from "@/lib/reels/triggerWorker";
-import { recordTriggerFailure } from "@/lib/reels/jobQueue";
+import { recordTriggerFailure, requeueAbandonedReelJobs } from "@/lib/reels/jobQueue";
 import { storage } from "@/lib/storage";
 
 // Exactly one of rawFootageUrl (external import) or rawFootageStorageKey
@@ -25,6 +25,15 @@ const createReelSchema = z
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const clientId = searchParams.get("clientId");
+
+  // The reels page polls this while anything is processing, which makes it
+  // the quickest place to notice a worker that was killed mid-job — the
+  // daily process-reels cron is only the backstop.
+  if ((await requeueAbandonedReelJobs()) > 0) {
+    after(() => {
+      triggerReelWorker().catch((err) => console.error("Failed to restart the reel worker for requeued jobs:", err));
+    });
+  }
 
   const rows = clientId
     ? await db.select().from(reelItems).where(eq(reelItems.clientId, clientId)).orderBy(desc(reelItems.createdAt))

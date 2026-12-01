@@ -39,6 +39,10 @@ export async function triggerReelWorker(): Promise<void> {
     // live in Postgres/Supabase Storage, not the sandbox filesystem), so
     // there's nothing to snapshot here.
     persistent: false,
+    // The 2-vCPU default rendered one frame at a time (Remotion's default
+    // concurrency is half the cores) and couldn't finish a 27MB upload inside
+    // the 30-minute limit. render.ts uses every core.
+    resources: { vcpus: 4 },
     env: {
       DATABASE_URL: process.env.DATABASE_URL ?? "",
       SUPABASE_URL: process.env.SUPABASE_URL ?? "",

@@ -24,6 +24,9 @@ export interface RenderReelOptions {
   language?: Language;
   whisperModel?: HebrewTranscriptionModel;
   onProgress?: (step: string, fraction: number) => void;
+  /** Called after transcription and before the (slow) render, so the caller
+   * can save the cut points and captions — a retry then only has to render. */
+  onTranscribed?: (result: Pick<RenderReelResult, "keepSegments" | "captions">) => Promise<void>;
 }
 
 export interface RenderReelResult {
@@ -105,6 +108,7 @@ export async function renderReel(options: RenderReelOptions): Promise<RenderReel
       model: options.whisperModel,
     });
     const captions = remapCaptionsToTrimmedTimeline(rawCaptions, keepSegments);
+    await options.onTranscribed?.({ keepSegments, captions });
 
     await renderComposition({ rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, onProgress });
 
@@ -176,6 +180,8 @@ async function renderComposition(options: RerenderReelOptions & { outputPath: st
       codec: "h264",
       outputLocation: outputPath,
       inputProps,
+      // Remotion's default is half the cores; the worker has nothing else to do.
+      concurrency: os.cpus().length,
       onProgress: ({ progress }) => onProgress?.("rendering", 0.75 + progress * 0.25),
     });
   } finally {

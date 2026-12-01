@@ -121,7 +121,20 @@ export async function processReelItem(reelId: string): Promise<void> {
     const result =
       reel.keepSegments && reel.captions
         ? await rerenderReel({ ...renderOptions, keepSegments: reel.keepSegments, captions: reel.captions })
-        : await renderReel({ ...renderOptions, language: "he", whisperModel: WHISPER_MODEL });
+        : await renderReel({
+            ...renderOptions,
+            language: "he",
+            whisperModel: WHISPER_MODEL,
+            // Saved before rendering: if the worker is killed at its time
+            // limit mid-render, the retry takes the rerenderReel branch
+            // above and only has to render.
+            onTranscribed: async ({ keepSegments, captions }) => {
+              await db
+                .update(reelItems)
+                .set({ keepSegments, captions, updatedAt: new Date() })
+                .where(eq(reelItems.id, reelId));
+            },
+          });
 
     await reportProgress(reelId, "uploading", "uploading finished video");
     // A new key per render, so the review page can't be served a cached copy

@@ -2,7 +2,11 @@ import { sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import type { reelItems } from "@/db/schema";
 
-export const STALE_CLAIM_MINUTES = 15;
+// Longer than the worker sandbox's 30-minute hard limit (triggerWorker.ts):
+// a claim older than this can only belong to a worker that was killed, never
+// to one still processing — a shorter window let a second worker take over a
+// long video that was still legitimately rendering.
+export const STALE_CLAIM_MINUTES = 35;
 export const MAX_RETRIES = 3;
 
 export type ReelJobRow = typeof reelItems.$inferSelect;
@@ -65,6 +69,34 @@ export async function claimNextReelJob(workerId: string): Promise<ReelJobRow | n
   `);
   const row = (result as unknown as Record<number, unknown>)[0];
   return (row as ReelJobRow | undefined) ?? null;
+}
+
+export const OUT_OF_TIME_MESSAGE = `Processing ran out of time ${MAX_RETRIES} times. The video may be too long — try a shorter clip, or press Retry.`;
+
+/**
+ * Puts jobs whose worker was killed back in the queue, or marks them failed
+ * once they've used up their retries. A sandbox killed at its time limit
+ * never gets to report anything, so without this such a job shows its last
+ * stage ("rendering") forever. Returns how many jobs went back in the queue,
+ * so the caller knows whether to start a worker; concurrent callers can't
+ * both requeue the same row, since the UPDATE re-checks it under a row lock.
+ */
+export async function requeueAbandonedReelJobs(): Promise<number> {
+  const result = await db.execute(sql`
+    UPDATE reel_items
+    SET status = CASE WHEN retry_count + 1 >= ${MAX_RETRIES} THEN 'failed'::reel_status ELSE 'uploaded'::reel_status END,
+        error_message = CASE WHEN retry_count + 1 >= ${MAX_RETRIES} THEN ${OUT_OF_TIME_MESSAGE} ELSE '' END,
+        retry_count = retry_count + 1,
+        progress_stage = '',
+        claimed_at = NULL,
+        claimed_by = '',
+        updated_at = now()
+    WHERE status IN ('downloading', 'transcribing', 'editing', 'rendering', 'uploading')
+      AND claimed_at < now() - make_interval(mins => ${STALE_CLAIM_MINUTES})
+    RETURNING status
+  `);
+  const rows = Array.from(result as unknown as ArrayLike<{ status: string }>);
+  return rows.filter((r) => r.status === "uploaded").length;
 }
 
 /** Updates the coarse status + human-readable stage for a job this worker holds. */
