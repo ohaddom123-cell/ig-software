@@ -6,6 +6,11 @@ import { DryRunProvider } from "../notifications/dryrun";
 
 const MAX_ATTEMPTS = 5;
 
+// The reminder cron runs a few times a day (vercel.json), so a post is
+// reminded in the run before its time rather than in the first run after it:
+// with runs about four hours apart, the email lands 0-4 hours ahead.
+export const REMINDER_LOOKAHEAD_HOURS = 4;
+
 export interface ProcessResult {
   due: number;
   sent: number;
@@ -32,7 +37,7 @@ export async function processDueReminders(now: Date = new Date()): Promise<Proce
       and(
         eq(contentItems.approvalStatus, "approved"),
         eq(contentItems.isHistoricalReplay, false),
-        lte(contentItems.scheduledAt, now),
+        lte(contentItems.scheduledAt, new Date(now.getTime() + REMINDER_LOOKAHEAD_HOURS * 60 * 60 * 1000)),
       ),
     );
 
@@ -86,11 +91,11 @@ export async function processDueReminders(now: Date = new Date()): Promise<Proce
       continue;
     }
 
-    const scheduledForLocal = new Intl.DateTimeFormat("en-GB", {
+    const scheduledForLocal = new Intl.DateTimeFormat("he-IL", {
       timeZone: client.timezone,
-      weekday: "short",
-      day: "2-digit",
-      month: "short",
+      weekday: "long",
+      day: "numeric",
+      month: "long",
       hour: "2-digit",
       minute: "2-digit",
     }).format(item.scheduledAt);
