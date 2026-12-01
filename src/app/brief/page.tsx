@@ -15,9 +15,10 @@ export default async function BriefPage() {
         Rough bullet points are fine — this doesn&apos;t need to be polished writing.
       </p>
       <p className="mt-2 rounded-md bg-teal-50 px-3 py-2 text-sm text-teal-800">
-        This step is optional. Every active client&apos;s plan for next week now generates itself
-        automatically — use this form only if there&apos;s a specific idea, promotion, or event
-        you want folded into that plan.
+        This step is optional. Every active client&apos;s plan for next week generates itself
+        automatically every Thursday, and you can create one right away with &quot;Create plan&quot; on
+        the Calendar page. Use this form only if there&apos;s a specific idea, promotion, or event
+        you want folded into a plan.
       </p>
 
       {activeClients.length === 0 ? (

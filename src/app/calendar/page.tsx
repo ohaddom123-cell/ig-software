@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { and, asc, eq, gte, lt } from "drizzle-orm";
 import { db } from "@/db/client";
-import { clients, contentItems } from "@/db/schema";
+import { clients, contentItems, postingSchedules } from "@/db/schema";
 import { weekRangeFor } from "@/lib/weekRange";
+import { WeekNav } from "@/components/WeekNav";
+import { CreatePlanButton } from "./CreatePlanButton";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +50,22 @@ export default async function CalendarPage({
   }
   const days = [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b));
 
+  // Active clients (in the current filter) with nothing planned this week,
+  // unless the week is already over.
+  const scheduledClientIds = new Set(
+    (
+      await db
+        .select({ clientId: postingSchedules.clientId })
+        .from(postingSchedules)
+        .where(eq(postingSchedules.active, true))
+    ).map((s) => s.clientId),
+  );
+  const clientsWithPosts = new Set(rows.map((r) => r.item.clientId));
+  const weekIsOver = new Date(`${weekEnd}T00:00:00Z`) <= new Date();
+  const clientsWithoutPlan = weekIsOver
+    ? []
+    : allClients.filter((c) => c.active && (!clientId || c.id === clientId) && !clientsWithPosts.has(c.id));
+
   return (
     <div>
       <div className="flex items-center justify-between">
@@ -57,6 +75,7 @@ export default async function CalendarPage({
         </Link>
       </div>
       <p className="mt-1 text-sm text-slate-500">Week of {weekStart} · read-only overview</p>
+      <WeekNav basePath="/calendar" weekStart={weekStart} clientId={clientId} />
 
       <div className="mt-4 flex flex-wrap gap-2">
         <Link
@@ -75,6 +94,33 @@ export default async function CalendarPage({
           </Link>
         ))}
       </div>
+
+      {clientsWithoutPlan.length > 0 && (
+        <section className="mt-4 rounded-lg border border-teal-200 bg-teal-50 p-3">
+          <p className="text-sm text-teal-900">No plan yet this week for:</p>
+          <ul className="mt-2 space-y-2">
+            {clientsWithoutPlan.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-medium text-slate-900">{c.name}</span>
+                {scheduledClientIds.has(c.id) ? (
+                  <CreatePlanButton clientId={c.id} weekStart={weekStart} />
+                ) : (
+                  <span className="text-slate-600">
+                    Add a posting schedule on the{" "}
+                    <Link href={`/clients/${c.id}`} className="text-teal-700 underline">
+                      client page
+                    </Link>{" "}
+                    first.
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-teal-800">
+            Next week&apos;s plans are also created automatically every Thursday.
+          </p>
+        </section>
+      )}
 
       {days.length === 0 ? (
         <p className="mt-6 text-sm text-slate-500">Nothing scheduled this week yet.</p>

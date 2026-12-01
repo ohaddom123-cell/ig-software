@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { clients } from "@/db/schema";
 import { GenerationError } from "./generateWeeklyCalendar";
-import { submitWeeklyBrief } from "./submitWeeklyBrief";
+import { generatePlanForWeek } from "./submitWeeklyBrief";
 
 export interface AutoBriefResult {
   clientId: string;
@@ -24,11 +24,10 @@ export function nextWeekStart(today: Date = new Date()): string {
 /**
  * Runs on a schedule (see /api/cron/weekly-brief) so nobody has to remember
  * to open the site and submit a brief every week. Generates next week's
- * content plan for every active client straight from their saved profile —
- * same as submitting the form with every field left blank. submitWeeklyBrief
- * already treats a repeat submission for the same week as a no-op (or a
- * careful regeneration that never touches approved items), so a client who
- * already has a hand-submitted brief for that week is left alone.
+ * content plan for every active client straight from their saved profile,
+ * plus any brief already written for that week (generatePlanForWeek keeps
+ * its text — submitting blanks here used to overwrite it). A week that
+ * already has posts is left alone.
  */
 export async function generateDueWeeklyBriefs(): Promise<AutoBriefResult[]> {
   const weekStart = nextWeekStart();
@@ -39,14 +38,7 @@ export async function generateDueWeeklyBriefs(): Promise<AutoBriefResult[]> {
   return Promise.all(
     activeClients.map(async (client): Promise<AutoBriefResult> => {
       try {
-        const result = await submitWeeklyBrief({
-          clientId: client.id,
-          weekStart,
-          rawIdeas: "",
-          promotions: "",
-          events: "",
-          additionalInstructions: "",
-        });
+        const result = await generatePlanForWeek(client.id, weekStart);
         return {
           clientId: client.id,
           clientName: client.name,

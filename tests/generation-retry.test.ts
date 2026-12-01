@@ -47,7 +47,7 @@ async function clientWithOneSlot() {
 
 const brief = (clientId: string) => ({
   clientId,
-  weekStart: "2026-03-01",
+  weekStart: "2030-03-03",
   rawIdeas: "",
   promotions: "",
   events: "",

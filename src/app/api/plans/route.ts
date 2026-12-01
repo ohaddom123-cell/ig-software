@@ -1,0 +1,34 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { z } from "zod";
+import { jsonError, zodError } from "@/lib/api-utils";
+import { GenerationError } from "@/lib/generation/generateWeeklyCalendar";
+import { generatePlanForWeek } from "@/lib/generation/submitWeeklyBrief";
+
+// A full week's calendar with adaptive thinking can take well over a minute.
+export const maxDuration = 300;
+
+const planInputSchema = z.object({
+  clientId: z.string().uuid(),
+  weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "weekStart must be YYYY-MM-DD"),
+});
+
+/** "Create plan" on the calendar: generates one client's plan for one week now. */
+export async function POST(request: NextRequest) {
+  const body = await request.json().catch(() => null);
+  if (!body) return jsonError("Invalid JSON body");
+
+  const parsed = planInputSchema.safeParse(body);
+  if (!parsed.success) return zodError(parsed.error);
+
+  try {
+    const result = await generatePlanForWeek(parsed.data.clientId, parsed.data.weekStart);
+    return NextResponse.json(result, { status: 201 });
+  } catch (err) {
+    if (err instanceof GenerationError) {
+      console.error("Plan generation failed:", err);
+      return jsonError(err.message, 422);
+    }
+    console.error("Unexpected error generating a plan:", err);
+    return jsonError("Unexpected server error while creating the plan.", 500);
+  }
+}
