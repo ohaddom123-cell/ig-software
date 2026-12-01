@@ -4,7 +4,7 @@ import { db } from "@/db/client";
 import { contentItems, reminderDeliveries, weeklyBriefs } from "@/db/schema";
 import { createTestClient } from "./helpers";
 import { approveContentItem, rejectContentItem } from "@/lib/approval";
-import { processDueReminders } from "@/lib/reminders/processDueReminders";
+import { processDueReminders, REMINDER_LOOKAHEAD_HOURS } from "@/lib/reminders/processDueReminders";
 
 async function makeItem(clientId: string, overrides: Partial<typeof contentItems.$inferInsert> = {}) {
   const [brief] = await db
@@ -66,7 +66,19 @@ describe("approval gate: only approved+due content can trigger a reminder", () =
     expect(deliveries[0]!.deliveryStatus).toBe("sent");
   });
 
-  it("does not send a reminder for an approved item whose time hasn't arrived yet", async () => {
+  it("does not send a reminder for an approved item further away than the lookahead", async () => {
+    const client = await createTestClient();
+    const item = await makeItem(client.id, {
+      scheduledAt: new Date(Date.now() + (REMINDER_LOOKAHEAD_HOURS + 1) * 60 * 60 * 1000),
+    });
+    await approveContentItem(item.id);
+
+    const result = await processDueReminders();
+
+    expect(result.sent).toBe(0);
+  });
+
+  it("reminds about an approved item coming up within the lookahead, before its time", async () => {
     const client = await createTestClient();
     const item = await makeItem(client.id, {
       scheduledAt: new Date(Date.now() + 60 * 60 * 1000), // one hour from now
@@ -75,6 +87,6 @@ describe("approval gate: only approved+due content can trigger a reminder", () =
 
     const result = await processDueReminders();
 
-    expect(result.sent).toBe(0);
+    expect(result.sent).toBe(1);
   });
 });

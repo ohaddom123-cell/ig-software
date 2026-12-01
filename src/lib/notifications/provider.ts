@@ -17,21 +17,21 @@ export interface NotificationProvider {
 }
 
 export function renderReminderSubject(payload: ReminderPayload): string {
-  return `Time to post — ${payload.clientName}`;
+  return `תזכורת לפרסום: ${payload.clientName}, ${payload.scheduledForLocal}`;
 }
 
 export function renderReminderBody(payload: ReminderPayload): string {
   return [
-    `It's time to publish your scheduled ${payload.platform} post.`,
+    "יש פוסט מאושר שמחכה לפרסום.",
     "",
-    `Client: ${payload.clientName}`,
-    `Platform: ${payload.platform}`,
-    `Time: ${payload.scheduledForLocal}`,
-    `Content concept: ${payload.contentConcept}`,
+    `לקוח: ${payload.clientName}`,
+    `מתי: ${payload.scheduledForLocal}`,
+    `איפה: ${payload.platform}`,
+    `הרעיון: ${payload.contentConcept}`,
     "",
-    "Approved caption:",
+    "הכיתוב המאושר:",
     payload.approvedCaption,
     "",
-    `Copy the caption, open ${payload.platform}, and publish it.`,
+    `מעתיקים את הכיתוב, פותחים את ${payload.platform} ומפרסמים.`,
   ].join("\n");
 }

@@ -1,3 +1,5 @@
+import { TestEmailButton } from "./TestEmailButton";
+
 function StatusRow({ label, ok, detail }: { label: string; ok: boolean; detail: string }) {
   return (
     <div className="flex items-center justify-between border-b border-slate-100 py-2.5 last:border-0">
@@ -78,6 +80,12 @@ export default function SettingsPage() {
             {remindersLive ? "LIVE" : "Dry run"}
           </span>
         </div>
+        <StatusRow
+          label="Reminder email addresses"
+          ok={!!process.env.REMINDER_FROM_EMAIL && !!process.env.REMINDER_TO_EMAIL}
+          detail="REMINDER_FROM_EMAIL / REMINDER_TO_EMAIL — who sends the reminders and who gets them"
+        />
+        <TestEmailButton />
       </section>
     </div>
   );
