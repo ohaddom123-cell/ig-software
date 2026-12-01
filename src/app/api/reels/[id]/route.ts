@@ -1,5 +1,4 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { after } from "next/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db/client";
@@ -16,17 +15,17 @@ const actionSchema = z.object({
   texts: z.array(z.string().max(500)).optional(),
 });
 
-function startWorker(id: string) {
-  after(() => {
-    triggerReelWorker().catch((err) => {
-      const message = err instanceof Error ? err.message : "Unknown error";
-      console.error(`Failed to trigger reel worker for ${id}:`, err);
-      recordTriggerFailure(
-        id,
-        `Still queued — the last attempt to start processing failed (${message}). It will retry automatically.`,
-      ).catch(() => {});
-    });
-  });
+async function startWorker(id: string) {
+  try {
+    await triggerReelWorker();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unknown error";
+    console.error(`Failed to trigger reel worker for ${id}:`, err);
+    await recordTriggerFailure(
+      id,
+      `Still queued — the last attempt to start processing failed (${message}). It will retry automatically.`,
+    );
+  }
 }
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -72,7 +71,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (!parsed.data.texts) return jsonError("texts is required to edit captions");
     try {
       const row = await requestCaptionRerender(id, parsed.data.texts);
-      startWorker(id);
+      await startWorker(id);
       return NextResponse.json(row);
     } catch (err) {
       if (err instanceof CaptionEditError) return jsonError(err.message, err.status);
@@ -106,6 +105,6 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     .where(eq(reelItems.id, id))
     .returning();
 
-  startWorker(id);
+  await startWorker(id);
   return NextResponse.json(row);
 }

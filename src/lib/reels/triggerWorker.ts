@@ -1,6 +1,7 @@
 import { Sandbox } from "@vercel/sandbox";
 
 const SANDBOX_TIMEOUT_MS = 30 * 60 * 1000; // 30 min — generous for whisper+render on a real clip
+const START_ATTEMPTS = 4;
 
 /**
  * Starts a Sandbox worker run and returns immediately without waiting for
@@ -11,10 +12,9 @@ const SANDBOX_TIMEOUT_MS = 30 * 60 * 1000; // 30 min — generous for whisper+re
  * in Postgres as it goes (see worker/run.ts + jobQueue.ts); this function
  * only needs to confirm the sandbox and command actually started.
  *
- * Called from `after()` on reel submission/reprocess, and from the daily
- * safety-net cron (which exists only to catch jobs whose trigger-on-
- * submission call itself failed, or whose worker crashed without
- * reporting — see claimNextReelJob's stale-claim recovery).
+ * Callers await it rather than deferring it with `after()`: a production
+ * trigger run from `after()` created its sandbox but never started the
+ * worker in it, and left no log line saying why.
  */
 export async function triggerReelWorker(): Promise<void> {
   const snapshotId = process.env.REEL_WORKER_SNAPSHOT_ID;
@@ -62,9 +62,26 @@ export async function triggerReelWorker(): Promise<void> {
     },
   });
 
-  await sandbox.runCommand({
-    cmd: "npx",
-    args: ["tsx", "worker/run.ts"],
-    detached: true,
-  });
+  console.log(`Reel worker sandbox ${sandbox.name} created`);
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const command = await sandbox.runCommand({
+        cmd: "npx",
+        args: ["tsx", "worker/run.ts"],
+        detached: true,
+      });
+      console.log(`Reel worker started in sandbox ${sandbox.name} (command ${command.cmdId})`);
+      return;
+    } catch (err) {
+      if (attempt >= START_ATTEMPTS) {
+        // Don't leave a sandbox with no worker in it running (and billed)
+        // until its 30-minute timeout.
+        await sandbox.stop().catch(() => {});
+        throw err;
+      }
+      console.warn(`Starting the reel worker in sandbox ${sandbox.name} failed (attempt ${attempt}), retrying:`, err);
+      await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+    }
+  }
 }

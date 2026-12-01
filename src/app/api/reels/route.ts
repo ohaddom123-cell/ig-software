@@ -1,12 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { after } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db/client";
 import { reelItems } from "@/db/schema";
 import { jsonError, zodError } from "@/lib/api-utils";
 import { triggerReelWorker } from "@/lib/reels/triggerWorker";
-import { recordTriggerFailure, requeueAbandonedReelJobs } from "@/lib/reels/jobQueue";
+import { recordTriggerFailure } from "@/lib/reels/jobQueue";
+import { startWorkerIfJobsNeedIt } from "@/lib/reels/watchdog";
 import { storage } from "@/lib/storage";
 
 // Exactly one of rawFootageUrl (external import) or rawFootageStorageKey
@@ -27,13 +27,9 @@ export async function GET(request: NextRequest) {
   const clientId = searchParams.get("clientId");
 
   // The reels page polls this while anything is processing, which makes it
-  // the quickest place to notice a worker that was killed mid-job — the
-  // daily process-reels cron is only the backstop.
-  if ((await requeueAbandonedReelJobs()) > 0) {
-    after(() => {
-      triggerReelWorker().catch((err) => console.error("Failed to restart the reel worker for requeued jobs:", err));
-    });
-  }
+  // the quickest place to notice a job with no worker — the daily
+  // process-reels cron is only the backstop.
+  await startWorkerIfJobsNeedIt();
 
   const rows = clientId
     ? await db.select().from(reelItems).where(eq(reelItems.clientId, clientId)).orderBy(desc(reelItems.createdAt))
@@ -66,8 +62,8 @@ export async function GET(request: NextRequest) {
  * without waiting for the pipeline. Processing itself runs in a Vercel
  * Sandbox (see triggerWorker.ts / worker/run.ts), not inside this
  * request — a plain serverless function can't compile whisper.cpp or
- * run a real headless-Chrome render. `after()` only has to fire off the
- * sandbox creation call (fast), not wait for the job to finish.
+ * run a real headless-Chrome render. This request only waits for the
+ * worker to start (a few seconds), not for the job to finish.
  */
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null);
@@ -87,16 +83,16 @@ export async function POST(request: NextRequest) {
 
   if (!row) return jsonError("Failed to create reel item", 500);
 
-  after(() => {
-    triggerReelWorker().catch((err) => {
-      const message = err instanceof Error ? err.message : "Unknown error";
-      console.error(`Failed to trigger reel worker for ${row.id}:`, err);
-      recordTriggerFailure(
-        row.id,
-        `Still queued — the last attempt to start processing failed (${message}). It will retry automatically.`,
-      ).catch(() => {});
-    });
-  });
+  try {
+    await triggerReelWorker();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unknown error";
+    console.error(`Failed to trigger reel worker for ${row.id}:`, err);
+    await recordTriggerFailure(
+      row.id,
+      `Still queued — the last attempt to start processing failed (${message}). It will retry automatically.`,
+    );
+  }
 
   return NextResponse.json(row, { status: 201 });
 }
