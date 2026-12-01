@@ -9,6 +9,8 @@ import {
   recordTriggerFailure,
   reportProgress,
   MAX_RETRIES,
+  OUT_OF_TIME_MESSAGE,
+  requeueAbandonedReelJobs,
   STALE_CLAIM_MINUTES,
 } from "@/lib/reels/jobQueue";
 
@@ -164,5 +166,52 @@ describe("recordTriggerFailure", () => {
     const [row] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
     expect(row?.status).toBe("failed");
     expect(row?.errorMessage).toBe("a real processing failure");
+  });
+});
+
+describe("requeueAbandonedReelJobs", () => {
+  async function claimedMinutesAgo(clientId: string, minutes: number, overrides: Partial<typeof reelItems.$inferInsert> = {}) {
+    const reel = await createReel(clientId, { status: "rendering", claimedBy: "dead-worker", progressStage: "rendering", ...overrides });
+    await db.execute(sql`UPDATE reel_items SET claimed_at = now() - make_interval(mins => ${minutes}) WHERE id = ${reel.id}`);
+    return reel;
+  }
+
+  it("puts a job whose worker outlived the sandbox time limit back in the queue", async () => {
+    const client = await createTestClient();
+    const reel = await claimedMinutesAgo(client.id, STALE_CLAIM_MINUTES + 1);
+
+    expect(await requeueAbandonedReelJobs()).toBe(1);
+
+    const [row] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
+    expect(row).toMatchObject({ status: "uploaded", retryCount: 1, claimedBy: "", progressStage: "", errorMessage: "" });
+    expect(row?.claimedAt).toBeNull();
+    expect((await claimNextReelJob("worker-b"))?.id).toBe(reel.id);
+  });
+
+  it("leaves a job alone while its worker could still be inside the 30-minute limit", async () => {
+    const client = await createTestClient();
+    const reel = await claimedMinutesAgo(client.id, 25);
+
+    expect(await requeueAbandonedReelJobs()).toBe(0);
+
+    const [row] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
+    expect(row?.status).toBe("rendering");
+  });
+
+  it("marks the job failed with an explanation once its retries are used up", async () => {
+    const client = await createTestClient();
+    const reel = await claimedMinutesAgo(client.id, STALE_CLAIM_MINUTES + 1, { retryCount: MAX_RETRIES - 1 });
+
+    expect(await requeueAbandonedReelJobs()).toBe(0);
+
+    const [row] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
+    expect(row).toMatchObject({ status: "failed", errorMessage: OUT_OF_TIME_MESSAGE });
+  });
+
+  it("ignores finished jobs", async () => {
+    const client = await createTestClient();
+    await claimedMinutesAgo(client.id, STALE_CLAIM_MINUTES + 60, { status: "ready_for_review" });
+
+    expect(await requeueAbandonedReelJobs()).toBe(0);
   });
 });

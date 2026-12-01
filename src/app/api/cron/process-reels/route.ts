@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { triggerReelWorker } from "@/lib/reels/triggerWorker";
+import { requeueAbandonedReelJobs } from "@/lib/reels/jobQueue";
 
 /**
  * Safety net only — reels are normally triggered immediately on
@@ -26,8 +27,9 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    const requeued = await requeueAbandonedReelJobs();
     await triggerReelWorker();
-    return NextResponse.json({ triggered: true });
+    return NextResponse.json({ triggered: true, requeued });
   } catch (err) {
     console.error("process-reels safety-net cron failed:", err);
     return NextResponse.json(

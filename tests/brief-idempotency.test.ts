@@ -48,7 +48,7 @@ describe("weekly brief submission idempotency", () => {
 
     const result = await submitWeeklyBrief({
       clientId: client.id,
-      weekStart: "2026-03-01",
+      weekStart: "2030-03-03",
       rawIdeas: "promote the sale",
       promotions: "",
       events: "",
@@ -69,7 +69,7 @@ describe("weekly brief submission idempotency", () => {
 
     const input = {
       clientId: client.id,
-      weekStart: "2026-03-01",
+      weekStart: "2030-03-03",
       rawIdeas: "promote the sale",
       promotions: "",
       events: "",
@@ -92,7 +92,7 @@ describe("weekly brief submission idempotency", () => {
 
     const first = await submitWeeklyBrief({
       clientId: client.id,
-      weekStart: "2026-03-01",
+      weekStart: "2030-03-03",
       rawIdeas: "promote the sale",
       promotions: "",
       events: "",
@@ -104,7 +104,7 @@ describe("weekly brief submission idempotency", () => {
 
     const second = await submitWeeklyBrief({
       clientId: client.id,
-      weekStart: "2026-03-01",
+      weekStart: "2030-03-03",
       rawIdeas: "promote the sale — now with a different angle", // changed
       promotions: "",
       events: "",

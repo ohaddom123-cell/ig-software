@@ -84,7 +84,13 @@ export async function submitWeeklyBrief(input: BriefInput): Promise<SubmitBriefR
     platform: s.platform,
   }));
 
-  const allSlots = computeSlotsForWeek(input.weekStart, rules, client.timezone);
+  // Never plan a post whose time has already passed, so a plan created
+  // mid-week only fills the rest of that week. Replays of past weeks
+  // (isHistoricalReplay) deliberately generate for dates already gone.
+  const now = new Date();
+  const allSlots = computeSlotsForWeek(input.weekStart, rules, client.timezone).filter(
+    (slot) => input.isHistoricalReplay || slot.scheduledAt > now,
+  );
 
   const lockedItems = existingItems.filter(
     (i) => i.approvalStatus === "approved" || i.approvalStatus === "posted",
@@ -171,6 +177,26 @@ export async function submitWeeklyBrief(input: BriefInput): Promise<SubmitBriefR
         ? `Generated ${generatedCount} item(s). ${preservedCount} already-approved item(s) for this week were left untouched.`
         : `Generated ${generatedCount} item(s).`,
   };
+}
+
+/**
+ * Generates a client's plan for one week from whatever brief was already
+ * saved for it, or an empty one if none was — so ideas typed into the brief
+ * form are kept rather than replaced with blanks.
+ */
+export async function generatePlanForWeek(clientId: string, weekStart: string): Promise<SubmitBriefResult> {
+  const [existing] = await db
+    .select()
+    .from(weeklyBriefs)
+    .where(and(eq(weeklyBriefs.clientId, clientId), eq(weeklyBriefs.weekStart, weekStart)));
+  return submitWeeklyBrief({
+    clientId,
+    weekStart,
+    rawIdeas: existing?.rawIdeas ?? "",
+    promotions: existing?.promotions ?? "",
+    events: existing?.events ?? "",
+    additionalInstructions: existing?.additionalInstructions ?? "",
+  });
 }
 
 async function upsertBrief(input: BriefInput, existingId?: string): Promise<string> {
