@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createTikTokStyleCaptions } from "@remotion/captions";
 import { CaptionPage } from "./CaptionPage";
 import { mapSourceTimeToTrimmedTime } from "../src/lib/reels/segments";
+import { splitCaptionsIntoChunks } from "../src/lib/reels/captionChunks";
 
 const SWITCH_CAPTIONS_EVERY_MS = 900; // word-by-word-ish, not a full sentence per page
 
@@ -44,7 +45,11 @@ export const CaptionedReel: React.FC<CaptionedReelProps> = ({
   const { fps } = useVideoConfig();
 
   const { pages } = useMemo(
-    () => createTikTokStyleCaptions({ captions, combineTokensWithinMilliseconds: SWITCH_CAPTIONS_EVERY_MS }),
+    () =>
+      createTikTokStyleCaptions({
+        captions: splitCaptionsIntoChunks(captions),
+        combineTokensWithinMilliseconds: SWITCH_CAPTIONS_EVERY_MS,
+      }),
     [captions],
   );
 
