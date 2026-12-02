@@ -8,7 +8,8 @@ import { renderMedia, selectComposition } from "@remotion/renderer";
 import type { Language } from "@remotion/install-whisper-cpp";
 import type { HebrewTranscriptionModel } from "./transcribe";
 
-import { computeKeepSegments } from "./segments";
+import { computeKeepSegments, totalKeptDurationMs } from "./segments";
+import { AUDIO_BITRATE_BPS, outputVideoBitrateBps } from "./outputSize";
 import { remapCaptionsToTrimmedTimeline } from "./remapCaptions";
 import { detectSilences } from "./silenceDetect";
 import { extractWav, probeDurationMs } from "./media";
@@ -93,6 +94,8 @@ export async function renderReel(options: RenderReelOptions): Promise<RenderReel
       "Silence detection removed the entire clip — it may be silent throughout, or the noise threshold needs adjusting. Nothing to render.",
     );
   }
+  // Fails here, before transcribing, if the result could never fit storage.
+  outputVideoBitrateBps(totalKeptDurationMs(keepSegments));
 
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "ig-software-reel-"));
   const wavPath = path.join(workDir, "audio.wav");
@@ -150,6 +153,7 @@ export async function rerenderReel(options: RerenderReelOptions): Promise<Render
 
 async function renderComposition(options: RerenderReelOptions & { outputPath: string }): Promise<void> {
   const { rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, onProgress } = options;
+  const videoKbps = Math.floor(outputVideoBitrateBps(totalKeptDurationMs(keepSegments)) / 1000);
 
   onProgress?.("bundling composition", 0.6);
   const serveUrl = await bundle({
@@ -182,6 +186,11 @@ async function renderComposition(options: RerenderReelOptions & { outputPath: st
       inputProps,
       // Remotion's default is half the cores; the worker has nothing else to do.
       concurrency: os.cpus().length,
+      // Capped, not just averaged, so the file can't overshoot the storage limit.
+      videoBitrate: `${videoKbps}k`,
+      encodingMaxRate: `${videoKbps}k`,
+      encodingBufferSize: `${videoKbps * 2}k`,
+      audioBitrate: `${AUDIO_BITRATE_BPS / 1000}k`,
       onProgress: ({ progress }) => onProgress?.("rendering", 0.75 + progress * 0.25),
     });
   } finally {
