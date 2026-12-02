@@ -64,6 +64,11 @@ export const CaptionedReel: React.FC<CaptionedReelProps> = ({
       <Sequence key={index} from={fromFrame} durationInFrames={durationInFrames}>
         <OffthreadVideo
           src={videoSrc}
+          // The whole frame, centered: a horizontal video (e.g. a TV
+          // interview) gets black bars above and below instead of being
+          // cropped to its left edge; a vertical phone video still fills
+          // the frame.
+          style={{ width: "100%", height: "100%", objectFit: "contain" }}
           startFrom={Math.round((segment.startMs / 1000) * fps)}
           endAt={Math.round((segment.endMs / 1000) * fps)}
           muted={false}
