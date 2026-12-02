@@ -35,6 +35,8 @@ export const CaptionPage: React.FC<{
           // not just unwrapped. "pre-wrap" keeps the same whitespace
           // handling but actually wraps at the maxWidth constraint below.
           whiteSpace: "pre-wrap",
+          // A chunk that wraps gets two even lines, not a full line plus one word.
+          textWrap: "balance",
           textAlign: "center",
           maxWidth: "85%",
           textShadow: "0 2px 12px rgba(0,0,0,0.6)",
