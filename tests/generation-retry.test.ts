@@ -114,3 +114,24 @@ describe("calendar generation retries", () => {
     expect(JSON.stringify(request.tools[0].input_schema)).not.toContain("minimum");
   });
 });
+
+describe("calendar generation API failures", () => {
+  it("shows the out-of-credit reason to the person who pressed the button, without retrying", async () => {
+    const { APIError } = await import("@anthropic-ai/sdk");
+    const client = await clientWithOneSlot();
+    create.mockRejectedValue(
+      APIError.generate(
+        400,
+        {
+          type: "error",
+          error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API." },
+        },
+        undefined,
+        new Headers(),
+      ),
+    );
+
+    await expect(submitWeeklyBrief(brief(client.id))).rejects.toThrow(/out of credit/);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+});
