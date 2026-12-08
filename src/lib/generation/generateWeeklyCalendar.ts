@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { APIConnectionError, APIError, AuthenticationError, RateLimitError } from "@anthropic-ai/sdk";
 import { getAnthropicClient, GENERATION_MODEL } from "../anthropic";
 import { generationResultSchema, type GeneratedItem } from "./schema";
 import { buildGenerationPrompt, type ClientProfileForPrompt, type HistoricalCaptionForPrompt, type WeeklyBriefForPrompt } from "./prompt";
@@ -129,10 +130,7 @@ export async function generateWeeklyCalendar(args: {
     try {
       response = await getAnthropicClient().beta.messages.create(request);
     } catch (err) {
-      throw new GenerationError(
-        `AI generation request failed (${describeApiError(err)}). The brief has been saved — you can retry generation once this is resolved.`,
-        err,
-      );
+      throw new GenerationError(describeApiFailure(err), err);
     }
 
     if (response.stop_reason === "refusal") {
@@ -211,12 +209,38 @@ function extractCalendar(response: Anthropic.Beta.Messages.BetaMessage, slots: C
   return { ok: true, items: results };
 }
 
-function describeApiError(err: unknown): string {
-  if (err && typeof err === "object" && "status" in err) {
-    const status = (err as { status?: number }).status;
-    if (status === 429) return "rate limited, status 429";
-    if (status === 401) return "authentication failed, status 401 — check ANTHROPIC_API_KEY";
-    if (typeof status === "number") return `status ${status}`;
+const BRIEF_SAVED = "The brief has been saved";
+
+/**
+ * Turns a failed Claude API call into a message the person pressing the
+ * button can act on. Anthropic's own explanation is passed through instead of
+ * a bare status code: "status 400" alone hid an empty credit balance for a
+ * week, while the real reason sat in the server logs.
+ */
+export function describeApiFailure(err: unknown): string {
+  if (err instanceof APIConnectionError) {
+    return `Couldn't reach the AI service (${err.message}). ${BRIEF_SAVED} — try generating again in a minute.`;
   }
-  return err instanceof Error ? err.message : "unknown error";
+  if (err instanceof APIError) {
+    const reason = anthropicErrorMessage(err);
+    if (/credit balance/i.test(reason)) {
+      return `The AI couldn't write this plan because the Anthropic (Claude) account is out of credit. ${BRIEF_SAVED}. Whoever manages the app's Anthropic account needs to add credit at console.anthropic.com (Plans & Billing); then generate again.`;
+    }
+    if (err instanceof AuthenticationError) {
+      return `The AI service rejected the app's API key (${reason}). ${BRIEF_SAVED}. Check ANTHROPIC_API_KEY in the Vercel project settings, then generate again.`;
+    }
+    if (err instanceof RateLimitError) {
+      return `The AI service is busy right now (${reason}). ${BRIEF_SAVED} — try generating again in a few minutes.`;
+    }
+    return `AI generation request failed (status ${err.status}: ${reason}). ${BRIEF_SAVED} — you can retry generation once this is resolved.`;
+  }
+  const detail = err instanceof Error ? err.message : "unknown error";
+  return `AI generation request failed (${detail}). ${BRIEF_SAVED} — you can retry generation once this is resolved.`;
+}
+
+/** Anthropic's error body is {type: "error", error: {type, message}}. */
+function anthropicErrorMessage(err: APIError): string {
+  const body = err.error as { error?: { message?: unknown } } | undefined;
+  const message = body?.error?.message;
+  return typeof message === "string" && message.trim() ? message.trim() : err.message;
 }
