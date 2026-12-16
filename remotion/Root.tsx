@@ -14,6 +14,7 @@ const defaultProps: CaptionedReelProps = {
   captions: [],
   highlightColor: "#34d399",
   textColor: "#f8fafc",
+  title: "",
 };
 
 export const RemotionRoot: React.FC = () => {

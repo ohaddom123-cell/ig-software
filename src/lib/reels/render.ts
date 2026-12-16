@@ -22,6 +22,8 @@ export interface RenderReelOptions {
   rawFootagePath: string;
   highlightColor: string;
   textColor: string;
+  /** Shown at the top of the reel; empty or omitted for none. */
+  title?: string;
   language?: Language;
   whisperModel?: HebrewTranscriptionModel;
   onProgress?: (step: string, fraction: number) => void;
@@ -80,7 +82,7 @@ async function serveLocalFile(filePath: string): Promise<{ url: string; close: (
  * launch without them).
  */
 export async function renderReel(options: RenderReelOptions): Promise<RenderReelResult> {
-  const { rawFootagePath, highlightColor, textColor, onProgress } = options;
+  const { rawFootagePath, highlightColor, textColor, title, onProgress } = options;
 
   onProgress?.("probing", 0);
   const durationMs = await probeDurationMs(rawFootagePath);
@@ -113,7 +115,16 @@ export async function renderReel(options: RenderReelOptions): Promise<RenderReel
     const captions = remapCaptionsToTrimmedTimeline(rawCaptions, keepSegments);
     await options.onTranscribed?.({ keepSegments, captions });
 
-    await renderComposition({ rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, onProgress });
+    await renderComposition({
+      rawFootagePath,
+      outputPath,
+      keepSegments,
+      captions,
+      highlightColor,
+      textColor,
+      title,
+      onProgress,
+    });
 
     onProgress?.("done", 1);
     return { outputPath, keepSegments, captions };
@@ -129,6 +140,7 @@ export interface RerenderReelOptions {
   captions: RenderReelResult["captions"];
   highlightColor: string;
   textColor: string;
+  title?: string;
   onProgress?: (step: string, fraction: number) => void;
 }
 
@@ -152,7 +164,7 @@ export async function rerenderReel(options: RerenderReelOptions): Promise<Render
 }
 
 async function renderComposition(options: RerenderReelOptions & { outputPath: string }): Promise<void> {
-  const { rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, onProgress } = options;
+  const { rawFootagePath, outputPath, keepSegments, captions, highlightColor, textColor, title, onProgress } = options;
   const videoKbps = Math.floor(outputVideoBitrateBps(totalKeptDurationMs(keepSegments)) / 1000);
 
   onProgress?.("bundling composition", 0.6);
@@ -168,6 +180,7 @@ async function renderComposition(options: RerenderReelOptions & { outputPath: st
       captions,
       highlightColor,
       textColor,
+      title: title ?? "",
     };
 
     onProgress?.("selecting composition", 0.7);

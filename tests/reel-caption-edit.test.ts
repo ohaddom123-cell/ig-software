@@ -69,7 +69,7 @@ describe("requestCaptionRerender", () => {
   it("saves the edits and puts the reel back in the worker's queue", async () => {
     const reel = await readyReel();
 
-    const row = await requestCaptionRerender(reel.id, ["שלום לכולם", "זה שוק מטורף", ""]);
+    const row = await requestCaptionRerender(reel.id, { texts: ["שלום לכולם", "זה שוק מטורף", ""] });
 
     expect(row.status).toBe("uploaded");
     expect(row.captions!.map((c) => c.text)).toEqual(["שלום לכולם", " זה שוק מטורף"]);
@@ -83,7 +83,7 @@ describe("requestCaptionRerender", () => {
 
   it("refuses a reel that isn't ready for review", async () => {
     const reel = await readyReel({ status: "approved" });
-    await expect(requestCaptionRerender(reel.id, ["a", "b", "c"])).rejects.toMatchObject({ status: 409 });
+    await expect(requestCaptionRerender(reel.id, { texts: ["a", "b", "c"] })).rejects.toMatchObject({ status: 409 });
 
     const [unchanged] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
     expect(unchanged!.captions).toEqual(saved);
@@ -91,12 +91,63 @@ describe("requestCaptionRerender", () => {
 
   it("refuses a reel with no saved captions", async () => {
     const reel = await readyReel({ captions: null });
-    await expect(requestCaptionRerender(reel.id, [])).rejects.toMatchObject({ status: 409 });
+    await expect(requestCaptionRerender(reel.id, { texts: [] })).rejects.toMatchObject({ status: 409 });
   });
 
   it("returns 404 for an unknown reel", async () => {
     await expect(
-      requestCaptionRerender("00000000-0000-0000-0000-000000000000", []),
+      requestCaptionRerender("00000000-0000-0000-0000-000000000000", { texts: [] }),
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("requestCaptionRerender: keeping part of the reel and a title", () => {
+  it("saves which lines to keep and the title, keeping the full transcript", async () => {
+    const reel = await readyReel();
+
+    const row = await requestCaptionRerender(reel.id, {
+      texts: ["שלום לכולם", "זה שוק", "תודה רבה"],
+      keep: [false, true, true],
+      title: "  איך   בוחרים יחצ״ן?  ",
+    });
+
+    expect(row.status).toBe("uploaded");
+    expect(row.title).toBe("איך בוחרים יחצ״ן?");
+    expect(row.clipRanges).toEqual([{ startMs: 2000, endMs: 6000 }]);
+    // Nothing is thrown away, so the first line can be checked again later.
+    expect(row.captions).toHaveLength(3);
+    expect(row.keepSegments).toEqual(reel.keepSegments);
+  });
+
+  it("keeps the earlier cut and title when they aren't sent", async () => {
+    const reel = await readyReel({ clipRanges: [{ startMs: 2000, endMs: 6000 }], title: "כותרת" });
+    const row = await requestCaptionRerender(reel.id, { texts: ["שלום לכולם", "זה שוק", "תודה רבה"] });
+    expect(row.clipRanges).toEqual([{ startMs: 2000, endMs: 6000 }]);
+    expect(row.title).toBe("כותרת");
+  });
+
+  it("checking every line again brings the whole reel back", async () => {
+    const reel = await readyReel({ clipRanges: [{ startMs: 2000, endMs: 6000 }] });
+    const row = await requestCaptionRerender(reel.id, {
+      texts: ["שלום לכולם", "זה שוק", "תודה רבה"],
+      keep: [true, true, true],
+    });
+    expect(row.clipRanges).toBeNull();
+  });
+
+  it("refuses to cut every line, and leaves the reel untouched", async () => {
+    const reel = await readyReel();
+    await expect(
+      requestCaptionRerender(reel.id, { texts: ["a", "b", "c"], keep: [false, false, false] }),
+    ).rejects.toMatchObject({ status: 400 });
+    const [after] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
+    expect(after!.status).toBe("ready_for_review");
+  });
+
+  it("refuses an over-long title", async () => {
+    const reel = await readyReel();
+    await expect(
+      requestCaptionRerender(reel.id, { texts: ["a", "b", "c"], title: "א".repeat(121) }),
+    ).rejects.toMatchObject({ status: 400 });
   });
 });
