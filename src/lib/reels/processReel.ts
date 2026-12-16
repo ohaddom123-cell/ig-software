@@ -12,10 +12,10 @@ import { assertFootageUrlIsSafe } from "./validateFootageUrl";
 import { MAX_RAW_FOOTAGE_MB } from "./limits";
 import type { HebrewTranscriptionModel } from "./transcribe";
 
-// Centralised, not hardcoded — set WHISPER_MODEL=ivrit-v2-d4 on the
-// project (and make sure that model is in the Sandbox snapshot — see
-// worker/README.md) for the more accurate, Hebrew-specific model.
-// Defaults to "small", a good speed/accuracy balance on Sandbox hardware.
+// Centralised, not hardcoded — production sets
+// WHISPER_MODEL=ivrit-large-v3-turbo (ivrit.ai's Hebrew-trained model, baked
+// into the Sandbox snapshot — see worker/README.md). Falls back to "small"
+// when unset.
 // `|| "small"`, not `?? "small"`: an unset WHISPER_MODEL can legitimately
 // arrive here as "" (triggerWorker.ts forwards it into the Sandbox env
 // unconditionally, and an unset env var on the Vercel project side

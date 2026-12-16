@@ -88,45 +88,47 @@ part of the Next.js app's own deploy.
    snapshotId: "snap_..."}` and confirm the same two files exist without
    re-running any install step — that's the whole point of the snapshot.
 
-## Using ivrit.ai's Hebrew-tuned model instead
+## ivrit.ai's Hebrew-trained model (what production uses)
 
-`WHISPER_MODEL=ivrit-v2-d4` (see `.env.example`) switches to
-[ivrit-ai/whisper-v2-d4-ggml](https://huggingface.co/ivrit-ai/whisper-v2-d4-ggml)
-— confirmed Apache-2.0 licensed, and a direct ggml binary (same format
-whisper.cpp already uses), so no conversion or extra tooling is needed.
-`src/lib/reels/transcribe.ts` downloads it from Hugging Face directly
-(not via `@remotion/install-whisper-cpp`'s `downloadWhisperModel`, which
-only knows the official Whisper repo).
+Production sets `WHISPER_MODEL=ivrit-large-v3-turbo`:
+[ivrit-ai/whisper-large-v3-turbo-ggml](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml),
+Whisper large-v3-turbo fine-tuned on Hebrew speech. Apache-2.0 licensed and
+already in whisper.cpp's ggml format, so no conversion is needed; whisper.cpp
+1.5.5 loads it as-is (`n_mels = 128`, `n_text_layer = 4`).
+`src/lib/reels/transcribe.ts` (`IVRIT_MODEL_URLS`) knows where to download it
+from, since `@remotion/install-whisper-cpp`'s `downloadWhisperModel` only
+knows the official Whisper repo.
 
-If you set `WHISPER_MODEL=ivrit-v2-d4`, the snapshot must have that model
-file too, or the first job just fails on a missing-model error instead of
-downloading it mid-job (same reasoning as not compiling whisper.cpp
-per-job — don't do a ~3GB download inside a production job). Add this to
-step 3's command, after the `small` model download:
+Measured in a 4 vCPU worker sandbox on the same 45s Hebrew clip
+(December 2026):
+
+| Model | File | Time |
+| --- | --- | --- |
+| `medium` (standard Whisper) | 1.5GB | 68s |
+| `ivrit-large-v3-turbo` | 1.6GB | 69s |
+| `ivrit-v2-d4` (older ivrit.ai, large-v2 based) | 3.1GB | 242s |
+
+`ivrit-v2-d4` still works as a `WHISPER_MODEL` value, but at 3.5x the time it
+would push longer reels back into the worker's time limit, so it isn't used.
+
+The model must be baked into the snapshot (never downloaded inside a
+production job). From a sandbox restored from the current snapshot:
 ```bash
-npx tsx -e '
-  import("node:fs").then(async (fs) => {
-    const res = await fetch("https://huggingface.co/ivrit-ai/whisper-v2-d4-ggml/resolve/main/ggml-ivrit-v2-d4.bin");
-    const { pipeline } = await import("node:stream/promises");
-    const { Readable } = await import("node:stream");
-    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream("/vercel/.whisper-cpp/ggml-ivrit-v2-d4.bin"));
-  });
-'
+cd /vercel/.whisper-cpp
+curl -sSfL -o ggml-ivrit-large-v3-turbo.bin.partial \
+  https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml/resolve/main/ggml-model.bin
+mv ggml-ivrit-large-v3-turbo.bin.partial ggml-ivrit-large-v3-turbo.bin
+sha256sum ggml-ivrit-large-v3-turbo.bin
+# c8090411113357097bfafc2b8e228ec1639fa7f5fe4ecb5d054ac0ccef8641b1
 ```
-This was investigated and found genuinely feasible (license + technical
-fit both verified directly, not assumed), but not pre-baked into the
-snapshot this session built — that snapshot has only `small`. Switching
-is a config change (`WHISPER_MODEL` + rebuilding the snapshot with the
-extra file), not new code.
+The file name has to be `ggml-<WHISPER_MODEL>.bin`, because that is the path
+`@remotion/install-whisper-cpp` looks for. Then snapshot the sandbox and
+point `REEL_WORKER_SNAPSHOT_ID` at it, as in step 5 above.
 
-## Why "small", not "medium"
+## Model history
 
-`transcribe.ts`'s own default is `"medium"` (better accuracy), but the
-worker explicitly passes `"small"` (see `processReelItem`). `"medium"` is
-~1.5GB; Vercel Sandbox disk is generous enough that this isn't a hard
-blocker the way it was flagged as a risk for plain serverless functions,
-but `"small"` (~500MB) downloads and runs noticeably faster for a
-real-time-feeling approval workflow. Override via the `whisperModel`
-option if accuracy matters more than speed for a given use case — the
-model just needs to be pre-downloaded into the snapshot to avoid
-downloading it on every job.
+`"small"` was the first default (fast, but weak on Hebrew), then production
+moved to `"medium"` for accuracy, then to `ivrit-large-v3-turbo` (above) at
+the same speed as medium. `"small"` remains the code's fallback when
+`WHISPER_MODEL` is unset, and the snapshot still contains `small` and
+`medium` so switching back is only an env change plus a redeploy.
