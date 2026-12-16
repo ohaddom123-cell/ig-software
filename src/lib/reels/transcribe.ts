@@ -14,44 +14,56 @@ import type { Caption } from "@remotion/captions";
 const WHISPER_CPP_VERSION = "1.5.5";
 
 /**
- * ivrit.ai's Hebrew-fine-tuned Whisper, in whisper.cpp's native ggml
- * format — confirmed Apache-2.0 licensed on its Hugging Face model card
- * (https://huggingface.co/ivrit-ai/whisper-v2-d4-ggml), so redistributing
- * and using it here is fine. Not one of @remotion/install-whisper-cpp's
- * official WhisperModel names, so it needs its own download step (that
- * package's downloadWhisperModel always fetches from ggerganov/whisper.cpp's
- * own Hugging Face repo, which doesn't have this file) — everything past
- * the download uses the exact same whisper.cpp binary and transcribe()
- * call as any official model, because getModelPath() (read directly from
- * @remotion/install-whisper-cpp's installed source, not assumed) is just
+ * ivrit.ai's Hebrew-fine-tuned Whisper models, in whisper.cpp's native ggml
+ * format — both Apache-2.0 licensed on their Hugging Face model cards, so
+ * using them here is fine:
+ *  - "ivrit-large-v3-turbo" (ivrit-ai/whisper-large-v3-turbo-ggml, ~1.6GB):
+ *    large-v3-turbo fine-tuned on Hebrew. The one in production — it has
+ *    only 4 decoder layers, so it runs at about medium's speed on Sandbox
+ *    CPUs while being trained specifically on Hebrew speech.
+ *  - "ivrit-v2-d4" (ivrit-ai/whisper-v2-d4-ggml, ~3.1GB): the older
+ *    large-v2 based model. Kept as an option; much slower on CPU.
+ * Neither is one of @remotion/install-whisper-cpp's official WhisperModel
+ * names, so they need their own download step (that package's
+ * downloadWhisperModel only fetches from ggerganov/whisper.cpp's own repo).
+ * Everything past the download uses the exact same whisper.cpp binary and
+ * transcribe() call as any official model, because getModelPath() (read
+ * directly from @remotion/install-whisper-cpp's installed source) is just
  * `ggml-${model}.bin` — a plain string template with no allowlist at
- * runtime. The WhisperModel TypeScript union is a compile-time-only
- * guard; this is a deliberate, verified widening of it, not a workaround.
+ * runtime. The WhisperModel TypeScript union is a compile-time-only guard;
+ * this is a deliberate, verified widening of it, not a workaround.
  */
-const IVRIT_MODEL_ID = "ivrit-v2-d4";
-const IVRIT_MODEL_URL =
-  "https://huggingface.co/ivrit-ai/whisper-v2-d4-ggml/resolve/main/ggml-ivrit-v2-d4.bin";
+export const IVRIT_MODEL_URLS = {
+  "ivrit-large-v3-turbo":
+    "https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml/resolve/main/ggml-model.bin",
+  "ivrit-v2-d4": "https://huggingface.co/ivrit-ai/whisper-v2-d4-ggml/resolve/main/ggml-ivrit-v2-d4.bin",
+} as const;
 
-export type HebrewTranscriptionModel = WhisperModel | typeof IVRIT_MODEL_ID;
+export type IvritModel = keyof typeof IVRIT_MODEL_URLS;
+export type HebrewTranscriptionModel = WhisperModel | IvritModel;
+
+export function isIvritModel(model: string): model is IvritModel {
+  return Object.hasOwn(IVRIT_MODEL_URLS, model);
+}
 
 export interface TranscribeOptions {
   /** A multilingual model — NOT an ".en" suffixed one, those are
-   * English-only and will mangle Hebrew. "small" balances accuracy and
-   * speed for reel-length clips on Sandbox hardware; "ivrit-v2-d4" is
-   * meaningfully more accurate for Hebrew specifically, at the cost of a
-   * larger (~3GB) one-time model download into the snapshot. */
+   * English-only and will mangle Hebrew. "small" is the fallback default;
+   * production sets WHISPER_MODEL=ivrit-large-v3-turbo (see IVRIT_MODEL_URLS
+   * above), which must be baked into the worker snapshot. */
   model?: HebrewTranscriptionModel;
   language?: Language;
   whisperHome?: string;
 }
 
-async function downloadIvritModel(whisperHome: string): Promise<void> {
-  const destPath = path.join(path.resolve(process.cwd(), whisperHome), `ggml-${IVRIT_MODEL_ID}.bin`);
+async function downloadIvritModel(model: IvritModel, whisperHome: string): Promise<void> {
+  const destPath = path.join(path.resolve(process.cwd(), whisperHome), `ggml-${model}.bin`);
   if (fs.existsSync(destPath)) return;
 
-  const res = await fetch(IVRIT_MODEL_URL);
+  const url = IVRIT_MODEL_URLS[model];
+  const res = await fetch(url);
   if (!res.ok || !res.body) {
-    throw new Error(`Failed to download the ivrit.ai model (HTTP ${res.status}) from ${IVRIT_MODEL_URL}`);
+    throw new Error(`Failed to download the ivrit.ai model (HTTP ${res.status}) from ${url}`);
   }
   await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
   const tmpPath = `${destPath}.partial`;
@@ -85,8 +97,8 @@ export async function transcribeToCaptions(
 
   await installWhisperCpp({ to: whisperHome, version: WHISPER_CPP_VERSION });
 
-  if (model === IVRIT_MODEL_ID) {
-    await downloadIvritModel(whisperHome);
+  if (isIvritModel(model)) {
+    await downloadIvritModel(model, whisperHome);
   } else {
     await downloadWhisperModel({ model, folder: whisperHome });
   }

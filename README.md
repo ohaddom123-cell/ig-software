@@ -29,7 +29,7 @@ not what was attempted.
 | Reels: storage (Supabase Storage, private buckets + signed URLs) | **Implemented & provisioned.** Replaces an earlier Vercel Blob attempt that was permanently blocked by a 403 (account/plan permission, confirmed not transient). Uses the same Supabase project `DATABASE_URL` already pointed at; the `reel-raw`/`reel-output` buckets exist and the full signed-upload → upload → signed-download round trip was verified for real against them this session. One real constraint found doing that: the project's free-tier plan caps uploads at 50MB/file — see "Known gaps" |
 | Reels: direct video upload (not just a URL import) | **Implemented** — browser uploads straight to Supabase Storage via a signed URL; URL import kept as a fallback, now with SSRF protection |
 | Reels: processing infrastructure | **Implemented & verified** — runs in a Vercel Sandbox restored from a pre-built snapshot (whisper.cpp compiled, model pre-downloaded), triggered immediately on submission, with a Postgres-based job queue (atomic claiming, stale-job recovery, retry caps) instead of running inside a plain serverless function, which can't compile whisper.cpp at all (confirmed: Vercel's default Sandbox image doesn't ship a C compiler either — installing `build-essential` is part of the one-time snapshot build, documented in `worker/README.md`) |
-| Reels: ivrit.ai Hebrew-tuned transcription | **Investigated and implemented as a config option** (`WHISPER_MODEL=ivrit-v2-d4`) — confirmed Apache-2.0 licensed and a direct ggml-format drop-in. Not the default, and the current Sandbox snapshot doesn't have that model file baked in yet (see `worker/README.md`) |
+| Reels: ivrit.ai Hebrew-tuned transcription | **Live.** The worker transcribes with ivrit.ai's Hebrew-trained `ivrit-large-v3-turbo` (Apache-2.0, ggml drop-in, baked into the Sandbox snapshot, `WHISPER_MODEL=ivrit-large-v3-turbo`). Measured on the worker's 4 vCPUs: same speed as standard `medium` (69s vs 68s for 45s of audio); the older `ivrit-v2-d4` took 242s, so it stays an option only (see `worker/README.md`) |
 | Metricool (scheduling/publishing, analytics) | **Decided against** — the integration was scoped in real detail (see git history), but the client explicitly does not want posts publishing themselves, so it was deliberately not built rather than left as a gap |
 | Automatic weekly planning (`/api/cron/weekly-brief`) | **Implemented & tested** — every active client's plan for next week generates itself on a schedule, no manual brief submission required; approval is still manual by design |
 
@@ -123,10 +123,10 @@ as part of the one-time setup. Both facts were discovered by actually trying it,
 6. `lib/reels/segments.ts` — pure interval math turns those into segments to actually keep
    (short natural pauses preserved, padding around cuts so words aren't clipped). Fully
    unit-tested, no real media file needed.
-7. `lib/reels/transcribe.ts` — `@remotion/install-whisper-cpp`, defaulting to standard
-   multilingual Whisper (`"small"`) with `language: "he"`. ivrit.ai's Hebrew-tuned model is
-   available as a configuration option (`WHISPER_MODEL=ivrit-v2-d4`) — see "Reels: ivrit.ai"
-   above and `worker/README.md`.
+7. `lib/reels/transcribe.ts` — `@remotion/install-whisper-cpp` with `language: "he"`.
+   Production runs ivrit.ai's Hebrew-trained model (`WHISPER_MODEL=ivrit-large-v3-turbo`);
+   standard multilingual Whisper (`"small"`) is the fallback when the variable is unset —
+   see "Reels: ivrit.ai" above and `worker/README.md`.
 8. `lib/reels/remapCaptions.ts` — reprojects the transcript's timestamps (from the raw,
    uncut audio) onto the trimmed timeline so captions stay in sync with the cut footage.
    Pure logic, unit-tested.
@@ -408,12 +408,6 @@ narrower:
      (`GET /api/reels`), but only the single-item endpoint ever generated a signed output URL;
      the list endpoint just returned raw rows, so `signedOutputUrl` was always missing there.
      Fixed by generating one per row in the list response too.
-- **ivrit.ai's Hebrew-tuned model isn't in the live snapshot.** The integration is real —
-  `WHISPER_MODEL=ivrit-v2-d4` is a working config switch (see `worker/README.md`), the model
-  is confirmed Apache-2.0 licensed and a drop-in ggml file — but the snapshot built this
-  session only has the standard "small" model downloaded into it. Using ivrit.ai means
-  rebuilding the snapshot with that model file included first, or the first job just fails on
-  a missing-model error.
 - **Uploaded files aren't validated server-side beyond size.** The upload-URL endpoint checks
   file size against `maxFileSizeMb` but doesn't inspect content-type or file signature before
   handing out a signed upload URL — someone could upload a non-video file and it would fail
