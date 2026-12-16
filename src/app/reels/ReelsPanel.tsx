@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uploadFileToSignedUrl } from "@/lib/storage/browserClient";
+import { clipRangesFromSelection, isCaptionKept } from "@/lib/reels/clip";
+import { totalKeptDurationMs } from "@/lib/reels/segments";
+
+const MAX_TITLE_LENGTH = 120;
 
 interface ReelItem {
   id: string;
@@ -23,13 +27,31 @@ interface ReelItem {
   progressStage: string;
   errorMessage: string;
   signedOutputUrl: string | null;
-  captions: { text: string; startMs: number }[] | null;
+  captions: { text: string; startMs: number; endMs: number; timestampMs: number | null; confidence: number | null }[] | null;
+  keepSegments: { startMs: number; endMs: number }[] | null;
+  clipRanges: { startMs: number; endMs: number }[] | null;
+  title: string;
   createdAt: string;
 }
 
 function formatTimestamp(ms: number): string {
   const totalSeconds = Math.floor(ms / 1000);
   return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
+}
+
+/** "New length 0:42 (12 of 58 lines)" for the editor, or why it can't save. */
+function describeSelection(item: ReelItem, keep: boolean[]): string {
+  if (!item.captions || !item.keepSegments) return "";
+  const kept = keep.filter(Boolean).length;
+  if (kept === 0) return "Keep at least one line.";
+  const totalMs = totalKeptDurationMs(item.keepSegments);
+  try {
+    const ranges = clipRangesFromSelection(item.captions, keep, totalMs);
+    const lengthMs = ranges ? totalKeptDurationMs(ranges) : totalMs;
+    return `New length ${formatTimestamp(lengthMs)} (${kept} of ${keep.length} lines)`;
+  } catch {
+    return "";
+  }
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -170,12 +192,16 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTexts, setDraftTexts] = useState<string[]>([]);
+  const [draftKeep, setDraftKeep] = useState<boolean[]>([]);
+  const [draftTitle, setDraftTitle] = useState("");
   const [savingCaptions, setSavingCaptions] = useState(false);
   const [captionError, setCaptionError] = useState<string | null>(null);
 
   function startEditing(item: ReelItem) {
     setEditingId(item.id);
     setDraftTexts((item.captions ?? []).map((c) => c.text.trim()));
+    setDraftKeep((item.captions ?? []).map((c) => isCaptionKept(c, item.clipRanges)));
+    setDraftTitle(item.title ?? "");
     setCaptionError(null);
   }
 
@@ -186,7 +212,7 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
       const res = await fetch(`/api/reels/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "edit_captions", texts: draftTexts }),
+        body: JSON.stringify({ action: "edit_captions", texts: draftTexts, keep: draftKeep, title: draftTitle }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -311,33 +337,75 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
 
               {editingId === item.id && (
                 <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3">
-                  <p className="text-xs text-slate-600">
-                    Fix any wrong words, then save. Clear a line to remove that caption. The video re-renders with your
-                    text in a few minutes.
+                  <label className="block text-xs font-medium text-slate-700">
+                    Title (shown at the top of the reel — leave empty for none)
+                  </label>
+                  <input
+                    dir="rtl"
+                    value={draftTitle}
+                    maxLength={MAX_TITLE_LENGTH}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    placeholder="לדוגמה: איך בוחרים יחצ״ן?"
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm font-semibold"
+                  />
+
+                  <p className="mt-4 text-xs text-slate-600">
+                    <strong>Keep only part of the video:</strong> uncheck the lines you don&apos;t want — that part of
+                    the video is cut out together with its caption. To fix a wrong word, just edit the text. Clearing
+                    a line&apos;s text removes only its caption, not the video.
                   </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setDraftKeep((prev) => prev.map(() => true))}
+                      className="rounded-md border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700"
+                    >
+                      Keep everything
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraftKeep((prev) => prev.map(() => false))}
+                      className="rounded-md border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700"
+                    >
+                      Uncheck all
+                    </button>
+                    <span className="text-slate-600">{describeSelection(item, draftKeep)}</span>
+                  </div>
                   <ol className="mt-2 space-y-2">
-                    {draftTexts.map((text, index) => (
-                      <li key={index} className="flex items-center gap-2">
-                        <span className="w-10 shrink-0 text-xs tabular-nums text-slate-500">
-                          {formatTimestamp(item.captions?.[index]?.startMs ?? 0)}
-                        </span>
-                        <input
-                          dir="rtl"
-                          value={text}
-                          onChange={(e) =>
-                            setDraftTexts((prev) => prev.map((t, i) => (i === index ? e.target.value : t)))
-                          }
-                          aria-label={`Caption ${index + 1}`}
-                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
-                        />
-                      </li>
-                    ))}
+                    {draftTexts.map((text, index) => {
+                      const kept = draftKeep[index] ?? true;
+                      return (
+                        <li key={index} className={`flex items-center gap-2 ${kept ? "" : "opacity-50"}`}>
+                          <input
+                            type="checkbox"
+                            checked={kept}
+                            onChange={(e) =>
+                              setDraftKeep((prev) => prev.map((k, i) => (i === index ? e.target.checked : k)))
+                            }
+                            aria-label={`Keep line ${index + 1} in the video`}
+                            className="h-4 w-4 shrink-0 accent-teal-700"
+                          />
+                          <span className="w-10 shrink-0 text-xs tabular-nums text-slate-500">
+                            {formatTimestamp(item.captions?.[index]?.startMs ?? 0)}
+                          </span>
+                          <input
+                            dir="rtl"
+                            value={text}
+                            onChange={(e) =>
+                              setDraftTexts((prev) => prev.map((t, i) => (i === index ? e.target.value : t)))
+                            }
+                            aria-label={`Caption ${index + 1}`}
+                            className={`w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm ${kept ? "" : "line-through"}`}
+                          />
+                        </li>
+                      );
+                    })}
                   </ol>
                   {captionError && <p className="mt-2 text-xs text-red-600">{captionError}</p>}
                   <div className="mt-3 flex gap-2">
                     <button
                       onClick={() => saveCaptions(item.id)}
-                      disabled={savingCaptions}
+                      disabled={savingCaptions || !draftKeep.some(Boolean)}
                       className="rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                     >
                       {savingCaptions ? "Saving…" : "Save and re-render"}
@@ -373,7 +441,7 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
                         onClick={() => startEditing(item)}
                         className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
                       >
-                        Edit captions
+                        Edit reel (captions, cut, title)
                       </button>
                     )}
                   </>

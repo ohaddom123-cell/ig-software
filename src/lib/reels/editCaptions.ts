@@ -2,6 +2,10 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { reelItems } from "@/db/schema";
 import type { Caption } from "./remapCaptions";
+import { ClipSelectionError, clipRangesFromSelection } from "./clip";
+import { totalKeptDurationMs } from "./segments";
+
+export const MAX_TITLE_LENGTH = 120;
 
 export class CaptionEditError extends Error {
   constructor(
@@ -36,12 +40,23 @@ export function applyCaptionEdits(captions: Caption[], texts: string[]): Caption
   });
 }
 
+export interface ReelEdits {
+  /** New text for each saved caption, in order; an empty entry removes it. */
+  texts: string[];
+  /** Per saved caption: false cuts that part out of the video. Omitted keeps
+   * the current cut. */
+  keep?: boolean[];
+  /** Shown at the top of the reel. Omitted keeps the current title. */
+  title?: string;
+}
+
 /**
- * Saves edited captions on a reel that's ready for review and puts it back
- * in the queue. The worker sees saved cut points and captions and only
- * re-renders (see processReelItem), so the edits aren't re-transcribed away.
+ * Saves the review editor's changes (caption text, which lines to keep, the
+ * title) on a reel that's ready for review and puts it back in the queue.
+ * The worker sees saved cut points and captions and only re-renders (see
+ * processReelItem), so the edits aren't re-transcribed away.
  */
-export async function requestCaptionRerender(reelId: string, texts: string[]) {
+export async function requestCaptionRerender(reelId: string, edits: ReelEdits) {
   const [reel] = await db.select().from(reelItems).where(eq(reelItems.id, reelId));
   if (!reel) throw new CaptionEditError("Reel item not found", 404);
   if (reel.status !== "ready_for_review") {
@@ -54,12 +69,31 @@ export async function requestCaptionRerender(reelId: string, texts: string[]) {
     throw new CaptionEditError("This reel has no saved captions to edit.", 409);
   }
 
-  const captions = applyCaptionEdits(reel.captions, texts);
+  // Ranges come from the captions as saved, before edits drop any cleared
+  // lines, so `keep` lines up with what the editor showed.
+  let clipRanges = reel.clipRanges;
+  if (edits.keep) {
+    try {
+      clipRanges = clipRangesFromSelection(reel.captions, edits.keep, totalKeptDurationMs(reel.keepSegments));
+    } catch (err) {
+      if (err instanceof ClipSelectionError) throw new CaptionEditError(err.message, 400);
+      throw err;
+    }
+  }
+
+  const title = edits.title === undefined ? reel.title : edits.title.replace(/\s+/g, " ").trim();
+  if (title.length > MAX_TITLE_LENGTH) {
+    throw new CaptionEditError(`The title is too long — keep it under ${MAX_TITLE_LENGTH} characters.`, 400);
+  }
+
+  const captions = applyCaptionEdits(reel.captions, edits.texts);
 
   const [row] = await db
     .update(reelItems)
     .set({
       captions,
+      clipRanges,
+      title,
       status: "uploaded",
       errorMessage: "",
       progressStage: "",

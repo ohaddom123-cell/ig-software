@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { clients, reelItems } from "@/db/schema";
 import { renderReel, rerenderReel } from "./render";
+import { applyClip } from "./clip";
 import { storage } from "@/lib/storage";
 import { reportProgress, markFailed } from "./jobQueue";
 import { assertFootageUrlIsSafe } from "./validateFootageUrl";
@@ -99,6 +100,7 @@ export async function processReelItem(reelId: string): Promise<void> {
       // entire line while it's spoken rather than a single word.
       highlightColor: "#ffffff",
       textColor: "#ffffff",
+      title: reel.title,
       onProgress: async (step: string) => {
         const stageMap: Record<string, (typeof reelItems.$inferSelect)["status"]> = {
           probing: "downloading",
@@ -116,12 +118,13 @@ export async function processReelItem(reelId: string): Promise<void> {
     };
 
     // Saved cut points and captions mean this reel was rendered before and
-    // sent back after a caption edit (see editCaptions.ts): re-transcribing
-    // would throw the edits away.
-    const result =
-      reel.keepSegments && reel.captions
-        ? await rerenderReel({ ...renderOptions, keepSegments: reel.keepSegments, captions: reel.captions })
-        : await renderReel({
+    // sent back after an edit (see editCaptions.ts): re-transcribing would
+    // throw the edits away. Only the parts the reviewer kept are rendered;
+    // the saved transcript stays whole (see clip.ts).
+    const saved = reel.keepSegments && reel.captions ? { keepSegments: reel.keepSegments, captions: reel.captions } : null;
+    const result = saved
+      ? await rerenderReel({ ...renderOptions, ...applyClip(saved.keepSegments, saved.captions, reel.clipRanges) })
+      : await renderReel({
             ...renderOptions,
             language: "he",
             whisperModel: WHISPER_MODEL,
@@ -165,8 +168,10 @@ export async function processReelItem(reelId: string): Promise<void> {
       .update(reelItems)
       .set({
         status: "ready_for_review",
-        keepSegments: result.keepSegments,
-        captions: result.captions,
+        // Never the clipped render's segments: those would make the cut
+        // permanent and the unchecked lines unrecoverable.
+        keepSegments: saved?.keepSegments ?? result.keepSegments,
+        captions: saved?.captions ?? result.captions,
         outputStorageKey,
         errorMessage: "",
         progressStage: "",

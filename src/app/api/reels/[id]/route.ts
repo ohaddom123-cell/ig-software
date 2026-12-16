@@ -13,6 +13,10 @@ const actionSchema = z.object({
   action: z.enum(["approve", "reject", "reprocess", "edit_captions"]),
   /** edit_captions only: the new text for each saved caption, in order. */
   texts: z.array(z.string().max(500)).optional(),
+  /** edit_captions only: per saved caption, false cuts that part out. */
+  keep: z.array(z.boolean()).optional(),
+  /** edit_captions only: shown at the top of the reel; "" for none. */
+  title: z.string().max(500).optional(),
 });
 
 async function startWorker(id: string) {
@@ -70,7 +74,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (parsed.data.action === "edit_captions") {
     if (!parsed.data.texts) return jsonError("texts is required to edit captions");
     try {
-      const row = await requestCaptionRerender(id, parsed.data.texts);
+      const { texts, keep, title } = parsed.data;
+      const row = await requestCaptionRerender(id, { texts, keep, title });
       await startWorker(id);
       return NextResponse.json(row);
     } catch (err) {

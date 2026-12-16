@@ -277,6 +277,15 @@ export const reelItems = pgTable(
       }[]
     >(),
 
+    // "Keep only part of the reel": the parts to keep, on the same
+    // silence-cut timeline as `captions`, chosen in the review editor by
+    // unchecking transcript lines (see lib/reels/clip.ts). Null keeps the
+    // whole reel. keepSegments and captions above stay complete, so an
+    // unchecked line can be checked again later.
+    clipRanges: jsonb("clip_ranges").$type<{ startMs: number; endMs: number }[]>(),
+    // Shown at the top of the reel for its whole length; empty means none.
+    title: text("title").notNull().default(""),
+
     // Deprecated: a point-in-time signed URL, not regenerated once expired.
     // New code should not read this — call the storage provider's
     // getSignedUrl() against outputStorageKey instead, which is what the

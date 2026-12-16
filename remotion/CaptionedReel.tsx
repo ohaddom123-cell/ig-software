@@ -3,6 +3,7 @@ import { AbsoluteFill, OffthreadVideo, Sequence, useVideoConfig } from "remotion
 import { z } from "zod";
 import { createTikTokStyleCaptions } from "@remotion/captions";
 import { CaptionPage } from "./CaptionPage";
+import { ReelTitle } from "./ReelTitle";
 import { mapSourceTimeToTrimmedTime } from "../src/lib/reels/segments";
 import { splitCaptionsIntoChunks } from "../src/lib/reels/captionChunks";
 
@@ -31,6 +32,8 @@ export const captionedReelPropsSchema = z.object({
   ),
   highlightColor: z.string(),
   textColor: z.string(),
+  /** Shown at the top for the whole reel; "" for none. */
+  title: z.string(),
 });
 
 export type CaptionedReelProps = z.infer<typeof captionedReelPropsSchema>;
@@ -41,6 +44,7 @@ export const CaptionedReel: React.FC<CaptionedReelProps> = ({
   captions,
   highlightColor,
   textColor,
+  title,
 }) => {
   const { fps } = useVideoConfig();
 
@@ -107,6 +111,7 @@ export const CaptionedReel: React.FC<CaptionedReelProps> = ({
           </Sequence>
         );
       })}
+      {title.trim() && <ReelTitle title={title.trim()} />}
     </AbsoluteFill>
   );
 };
