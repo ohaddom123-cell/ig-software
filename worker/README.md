@@ -125,6 +125,65 @@ The file name has to be `ggml-<WHISPER_MODEL>.bin`, because that is the path
 `@remotion/install-whisper-cpp` looks for. Then snapshot the sandbox and
 point `REEL_WORKER_SNAPSHOT_ID` at it, as in step 5 above.
 
+## Word aligner (cutting single words) — not in the live snapshot yet
+
+The review editor can cut single words, using word timings from
+`worker/align.py` (called by `src/lib/reels/align.ts` right after
+transcription). It needs Python packages and a model baked into the
+snapshot under `/vercel/.aligner`; without that folder the worker logs
+"Word aligner not installed" and reels stay line-level, so an older
+snapshot keeps working unchanged.
+
+Why a separate model: whisper.cpp's word timestamps were cut-tested on a
+real 45s Hebrew clip (cut 6 words, re-transcribe the result). whisper.cpp
+1.5.5 with `--max-len 1 --split-on-word` ran about a word early; 1.7.6 with
+`--dtw large.v3.turbo` damaged neighbouring words in 4 of 6 cuts. CTC forced
+alignment with a Hebrew wav2vec2 model removed all 6 words with the
+neighbours intact (one word's first letter, a soft ה, was slightly clipped
+at the old midpoint edges, which is why `EDGE_FRACTION` in align.py puts the
+edge nearer the earlier word — that value still has to be confirmed by
+re-running the cut test below).
+
+Model: `imvladikon/wav2vec2-xls-r-300m-lm-hebrew`, Apache-2.0, revision
+`a532e94f9747ade06ec9b3a45aee3d7965dd8f84`. Only these files are needed
+(the 5-gram language model in the repo is not used): `config.json`,
+`model.safetensors` (1,261,938,632 bytes), `preprocessor_config.json`,
+`vocab.json` (30 tokens: `|`, 27 Hebrew letters with final forms, `[UNK]`,
+`[PAD]` = blank), `tokenizer_config.json`, `special_tokens_map.json`,
+`added_tokens.json`. Another Hebrew wav2vec2 model scored as well but has
+no license on its model card, so it was not used.
+
+Bake it in (in a sandbox from the current snapshot, 4 vCPU):
+
+```bash
+mkdir -p /vercel/.aligner/model /vercel/.aligner/site
+pip3 install --target /vercel/.aligner/site \
+  --index-url https://download.pytorch.org/whl/cpu torch
+pip3 install --target /vercel/.aligner/site transformers numpy
+REV=a532e94f9747ade06ec9b3a45aee3d7965dd8f84
+for f in config.json model.safetensors preprocessor_config.json vocab.json \
+         tokenizer_config.json special_tokens_map.json added_tokens.json; do
+  curl -fL -o /vercel/.aligner/model/$f \
+    https://huggingface.co/imvladikon/wav2vec2-xls-r-300m-lm-hebrew/resolve/$REV/$f
+done
+sha256sum /vercel/.aligner/model/*   # record the hashes here
+```
+
+Then copy in the changed worker files at the merged commit (as for any code
+change), and before snapshotting:
+
+1. Run `renderReel` on the 45s test clip and check the log line
+   "Aligned N words" (about 25s on 4 vCPUs for that clip).
+2. Cut test: rerender with the words ואף, יגאל, הוא, העיקריות, גם, בפעם cut
+   (`clipRangesFromWordSelection`), re-transcribe the output, and check that
+   each is gone and its neighbours are whole ("עיון, תרגום", "צדק אלון",
+   "שבו חי", "מטרותיו של הפרויקט", "יש כמה", "לאור הראשונה").
+3. Snapshot as usual. The snapshot grows by about 2.6GB.
+
+Vercel Sandbox usage counts against the plan's monthly allowance (the Hobby
+allowance ran out in December 2026 from build/test sessions alone), so keep
+these sessions few and short.
+
 ## Model history
 
 `"small"` was the first default (fast, but weak on Hebrew), then production

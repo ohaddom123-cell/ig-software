@@ -107,6 +107,7 @@ export async function processReelItem(reelId: string): Promise<void> {
           "detecting silences": "editing",
           "extracting audio": "editing",
           transcribing: "transcribing",
+          "aligning words": "transcribing",
           "bundling composition": "rendering",
           "selecting composition": "rendering",
           rendering: "rendering",

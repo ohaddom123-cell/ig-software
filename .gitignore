@@ -11,3 +11,6 @@ coverage
 # whisper.cpp binary + downloaded model, built at runtime by transcribe.ts
 # (same category as node_modules — not source, shouldn't be committed)
 .whisper-cpp
+
+# Python (worker/align.py)
+__pycache__/

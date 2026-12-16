@@ -264,9 +264,12 @@ export const reelItems = pgTable(
     // milliseconds: [{ startMs, endMs }, ...]. Null until processing runs.
     keepSegments: jsonb("keep_segments").$type<{ startMs: number; endMs: number }[]>(),
 
-    // Word-level captions (the Caption[] shape from @remotion/captions),
-    // already remapped onto the TRIMMED (post-cut) timeline so they line
-    // up with keepSegments as rendered, not the raw source.
+    // Caption lines (the Caption[] shape from @remotion/captions, one
+    // sentence per entry), already remapped onto the TRIMMED (post-cut)
+    // timeline so they line up with keepSegments as rendered, not the raw
+    // source. `words` holds each line's word timings for cutting single
+    // words in the editor (lib/reels/align.ts); absent on older reels and
+    // when alignment failed.
     captions: jsonb("captions").$type<
       {
         text: string;
@@ -274,6 +277,7 @@ export const reelItems = pgTable(
         endMs: number;
         timestampMs: number | null;
         confidence: number | null;
+        words?: { text: string; startMs: number; endMs: number }[];
       }[]
     >(),
 

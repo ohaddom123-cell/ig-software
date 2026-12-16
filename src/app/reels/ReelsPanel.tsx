@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uploadFileToSignedUrl } from "@/lib/storage/browserClient";
-import { clipRangesFromSelection, isCaptionKept } from "@/lib/reels/clip";
+import {
+  clipRangesFromSelection,
+  clipRangesFromWordSelection,
+  hasWordTimings,
+  isCaptionKept,
+  lineTextAfterWordToggle,
+} from "@/lib/reels/clip";
 import { totalKeptDurationMs } from "@/lib/reels/segments";
 
 const MAX_TITLE_LENGTH = 120;
@@ -27,7 +33,16 @@ interface ReelItem {
   progressStage: string;
   errorMessage: string;
   signedOutputUrl: string | null;
-  captions: { text: string; startMs: number; endMs: number; timestampMs: number | null; confidence: number | null }[] | null;
+  captions:
+    | {
+        text: string;
+        startMs: number;
+        endMs: number;
+        timestampMs: number | null;
+        confidence: number | null;
+        words?: { text: string; startMs: number; endMs: number }[];
+      }[]
+    | null;
   keepSegments: { startMs: number; endMs: number }[] | null;
   clipRanges: { startMs: number; endMs: number }[] | null;
   title: string;
@@ -40,11 +55,24 @@ function formatTimestamp(ms: number): string {
 }
 
 /** "New length 0:42 (12 of 58 lines)" for the editor, or why it can't save. */
-function describeSelection(item: ReelItem, keep: boolean[]): string {
+function describeSelection(item: ReelItem, keep: boolean[], keepWords: boolean[][] | null): string {
   if (!item.captions || !item.keepSegments) return "";
+  const totalMs = totalKeptDurationMs(item.keepSegments);
+  if (keepWords) {
+    const flat = keepWords.flat();
+    const cut = flat.filter((k) => !k).length;
+    if (cut === flat.length) return "Keep at least one word.";
+    try {
+      const ranges = clipRangesFromWordSelection(item.captions, keepWords, totalMs);
+      const lengthMs = ranges ? totalKeptDurationMs(ranges) : totalMs;
+      const words = cut === 0 ? "nothing cut" : cut === 1 ? "1 word cut" : `${cut} words cut`;
+      return `New length ${formatTimestamp(lengthMs)} (${words})`;
+    } catch {
+      return "";
+    }
+  }
   const kept = keep.filter(Boolean).length;
   if (kept === 0) return "Keep at least one line.";
-  const totalMs = totalKeptDurationMs(item.keepSegments);
   try {
     const ranges = clipRangesFromSelection(item.captions, keep, totalMs);
     const lengthMs = ranges ? totalKeptDurationMs(ranges) : totalMs;
@@ -193,6 +221,9 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTexts, setDraftTexts] = useState<string[]>([]);
   const [draftKeep, setDraftKeep] = useState<boolean[]>([]);
+  /** Per line, per word; null when the reel has no word timings and whole
+   * lines are cut instead. */
+  const [draftKeepWords, setDraftKeepWords] = useState<boolean[][] | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [savingCaptions, setSavingCaptions] = useState(false);
   const [captionError, setCaptionError] = useState<string | null>(null);
@@ -201,9 +232,30 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
     setEditingId(item.id);
     setDraftTexts((item.captions ?? []).map((c) => c.text.trim()));
     setDraftKeep((item.captions ?? []).map((c) => isCaptionKept(c, item.clipRanges)));
+    const captions = item.captions ?? [];
+    setDraftKeepWords(
+      hasWordTimings(captions) ? captions.map((c) => c.words.map((w) => isCaptionKept(w, item.clipRanges))) : null,
+    );
     setDraftTitle(item.title ?? "");
     setCaptionError(null);
   }
+
+  /** Sets which of a line's words are kept; its text follows along unless
+   * it was edited by hand (see lineTextAfterWordToggle). */
+  function setLineWords(item: ReelItem, index: number, keep: boolean[]) {
+    const words = item.captions?.[index]?.words;
+    if (!draftKeepWords || !words) return;
+    const before = draftKeepWords[index]!;
+    setDraftTexts((prev) => prev.map((t, i) => (i === index ? lineTextAfterWordToggle(t, words, before, keep) : t)));
+    setDraftKeepWords((prev) => prev && prev.map((k, i) => (i === index ? keep : k)));
+  }
+
+  function setAllWords(item: ReelItem, kept: boolean) {
+    if (!draftKeepWords) return;
+    draftKeepWords.forEach((line, index) => setLineWords(item, index, line.map(() => kept)));
+  }
+
+  const nothingKept = draftKeepWords ? !draftKeepWords.flat().some(Boolean) : !draftKeep.some(Boolean);
 
   async function saveCaptions(id: string) {
     setSavingCaptions(true);
@@ -212,7 +264,12 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
       const res = await fetch(`/api/reels/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "edit_captions", texts: draftTexts, keep: draftKeep, title: draftTitle }),
+        body: JSON.stringify({
+          action: "edit_captions",
+          texts: draftTexts,
+          ...(draftKeepWords ? { keepWords: draftKeepWords } : { keep: draftKeep }),
+          title: draftTitle,
+        }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -349,54 +406,106 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
                     className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm font-semibold"
                   />
 
-                  <p className="mt-4 text-xs text-slate-600">
-                    <strong>Keep only part of the video:</strong> uncheck the lines you don&apos;t want — that part of
-                    the video is cut out together with its caption. To fix a wrong word, just edit the text. Clearing
-                    a line&apos;s text removes only its caption, not the video.
-                  </p>
+                  {draftKeepWords ? (
+                    <p className="mt-4 text-xs text-slate-600">
+                      <strong>Cut words or lines:</strong>{" "}tap a word to cut it out of the video (an &ldquo;אממ&rdquo;,
+                      a slip, a repeated word) — tap it again to bring it back. Uncheck a line to cut the whole line.
+                      The caption follows the words you keep; once you&apos;ve edited a line&apos;s text by hand, it
+                      stays as you wrote it. Clearing a line&apos;s text removes only its caption, not the video.
+                    </p>
+                  ) : (
+                    <p className="mt-4 text-xs text-slate-600">
+                      <strong>Keep only part of the video:</strong>{" "}uncheck the lines you don&apos;t want — that part
+                      of the video is cut out together with its caption. To fix a wrong word, just edit the text.
+                      Clearing a line&apos;s text removes only its caption, not the video.
+                    </p>
+                  )}
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                     <button
                       type="button"
-                      onClick={() => setDraftKeep((prev) => prev.map(() => true))}
+                      onClick={() =>
+                        draftKeepWords ? setAllWords(item, true) : setDraftKeep((prev) => prev.map(() => true))
+                      }
                       className="rounded-md border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700"
                     >
                       Keep everything
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDraftKeep((prev) => prev.map(() => false))}
+                      onClick={() =>
+                        draftKeepWords ? setAllWords(item, false) : setDraftKeep((prev) => prev.map(() => false))
+                      }
                       className="rounded-md border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700"
                     >
                       Uncheck all
                     </button>
-                    <span className="text-slate-600">{describeSelection(item, draftKeep)}</span>
+                    <span className="text-slate-600">{describeSelection(item, draftKeep, draftKeepWords)}</span>
                   </div>
                   <ol className="mt-2 space-y-2">
                     {draftTexts.map((text, index) => {
-                      const kept = draftKeep[index] ?? true;
+                      const words = draftKeepWords ? item.captions?.[index]?.words : undefined;
+                      const keepWords = draftKeepWords?.[index];
+                      const kept = keepWords ? keepWords.some(Boolean) : (draftKeep[index] ?? true);
+                      const partlyKept = keepWords ? kept && !keepWords.every(Boolean) : false;
                       return (
-                        <li key={index} className={`flex items-center gap-2 ${kept ? "" : "opacity-50"}`}>
-                          <input
-                            type="checkbox"
-                            checked={kept}
-                            onChange={(e) =>
-                              setDraftKeep((prev) => prev.map((k, i) => (i === index ? e.target.checked : k)))
-                            }
-                            aria-label={`Keep line ${index + 1} in the video`}
-                            className="h-4 w-4 shrink-0 accent-teal-700"
-                          />
-                          <span className="w-10 shrink-0 text-xs tabular-nums text-slate-500">
-                            {formatTimestamp(item.captions?.[index]?.startMs ?? 0)}
-                          </span>
-                          <input
-                            dir="rtl"
-                            value={text}
-                            onChange={(e) =>
-                              setDraftTexts((prev) => prev.map((t, i) => (i === index ? e.target.value : t)))
-                            }
-                            aria-label={`Caption ${index + 1}`}
-                            className={`w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm ${kept ? "" : "line-through"}`}
-                          />
+                        <li key={index} className={kept ? "" : "opacity-50"}>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={kept}
+                              ref={(el) => {
+                                if (el) el.indeterminate = partlyKept;
+                              }}
+                              onChange={(e) =>
+                                keepWords
+                                  ? setLineWords(item, index, keepWords.map(() => e.target.checked))
+                                  : setDraftKeep((prev) => prev.map((k, i) => (i === index ? e.target.checked : k)))
+                              }
+                              aria-label={`Keep line ${index + 1} in the video`}
+                              className="h-4 w-4 shrink-0 accent-teal-700"
+                            />
+                            <span className="w-10 shrink-0 text-xs tabular-nums text-slate-500">
+                              {formatTimestamp(item.captions?.[index]?.startMs ?? 0)}
+                            </span>
+                            <input
+                              dir="rtl"
+                              value={text}
+                              onChange={(e) =>
+                                setDraftTexts((prev) => prev.map((t, i) => (i === index ? e.target.value : t)))
+                              }
+                              aria-label={`Caption ${index + 1}`}
+                              className={`w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm ${kept ? "" : "line-through"}`}
+                            />
+                          </div>
+                          {words && keepWords && (
+                            <div dir="rtl" className="mt-1 flex flex-wrap gap-1 pe-[4.5rem]" aria-label={`Words in line ${index + 1}`}>
+                              {words.map((w, wordIndex) => {
+                                const wordKept = keepWords[wordIndex] ?? true;
+                                return (
+                                  <button
+                                    key={wordIndex}
+                                    type="button"
+                                    aria-pressed={!wordKept}
+                                    title={wordKept ? "Cut this word out of the video" : "Bring this word back"}
+                                    onClick={() =>
+                                      setLineWords(
+                                        item,
+                                        index,
+                                        keepWords.map((k, i) => (i === wordIndex ? !k : k)),
+                                      )
+                                    }
+                                    className={`rounded border px-1.5 py-0.5 text-xs ${
+                                      wordKept
+                                        ? "border-slate-300 bg-white text-slate-800 hover:border-red-300"
+                                        : "border-red-300 bg-red-50 text-red-700 line-through"
+                                    }`}
+                                  >
+                                    {w.text}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </li>
                       );
                     })}
@@ -405,7 +514,7 @@ export function ReelsPanel({ clients }: { clients: { id: string; name: string }[
                   <div className="mt-3 flex gap-2">
                     <button
                       onClick={() => saveCaptions(item.id)}
-                      disabled={savingCaptions || !draftKeep.some(Boolean)}
+                      disabled={savingCaptions || nothingKept}
                       className="rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                     >
                       {savingCaptions ? "Saving…" : "Save and re-render"}

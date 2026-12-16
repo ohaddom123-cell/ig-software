@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { reelItems } from "@/db/schema";
 import type { Caption } from "./remapCaptions";
-import { ClipSelectionError, clipRangesFromSelection } from "./clip";
+import { ClipSelectionError, clipRangesFromSelection, clipRangesFromWordSelection } from "./clip";
 import { totalKeptDurationMs } from "./segments";
 
 export const MAX_TITLE_LENGTH = 120;
@@ -46,6 +46,9 @@ export interface ReelEdits {
   /** Per saved caption: false cuts that part out of the video. Omitted keeps
    * the current cut. */
   keep?: boolean[];
+  /** Per saved caption, per word: false cuts that word out of the video.
+   * Only for reels with word timings; takes the place of `keep`. */
+  keepWords?: boolean[][];
   /** Shown at the top of the reel. Omitted keeps the current title. */
   title?: string;
 }
@@ -72,9 +75,12 @@ export async function requestCaptionRerender(reelId: string, edits: ReelEdits) {
   // Ranges come from the captions as saved, before edits drop any cleared
   // lines, so `keep` lines up with what the editor showed.
   let clipRanges = reel.clipRanges;
-  if (edits.keep) {
+  if (edits.keepWords || edits.keep) {
+    const totalMs = totalKeptDurationMs(reel.keepSegments);
     try {
-      clipRanges = clipRangesFromSelection(reel.captions, edits.keep, totalKeptDurationMs(reel.keepSegments));
+      clipRanges = edits.keepWords
+        ? clipRangesFromWordSelection(reel.captions, edits.keepWords, totalMs)
+        : clipRangesFromSelection(reel.captions, edits.keep!, totalMs);
     } catch (err) {
       if (err instanceof ClipSelectionError) throw new CaptionEditError(err.message, 400);
       throw err;

@@ -142,7 +142,8 @@ export async function transcribeToCaptions(
   // toCaptions() would otherwise do, minus the per-token fields that no
   // longer exist.
   return whisperCppOutput.transcription
-    .filter((item) => item.text !== "")
+    // Whitespace-only lines too: nothing to show, and no words to align.
+    .filter((item) => item.text.trim() !== "")
     .map((item, index): Caption => ({
       text: index === 0 ? item.text.trimStart() : item.text,
       startMs: item.offsets.from,

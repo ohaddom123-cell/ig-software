@@ -10,7 +10,8 @@ import type { HebrewTranscriptionModel } from "./transcribe";
 
 import { computeKeepSegments, totalKeptDurationMs } from "./segments";
 import { AUDIO_BITRATE_BPS, outputVideoBitrateBps } from "./outputSize";
-import { remapCaptionsToTrimmedTimeline } from "./remapCaptions";
+import { addWordTimings } from "./align";
+import { remapCaptionsToTrimmedTimeline, withoutWords, type Caption } from "./remapCaptions";
 import { detectSilences } from "./silenceDetect";
 import { extractWav, probeDurationMs } from "./media";
 import { transcribeToCaptions } from "./transcribe";
@@ -35,7 +36,8 @@ export interface RenderReelOptions {
 export interface RenderReelResult {
   outputPath: string;
   keepSegments: { startMs: number; endMs: number }[];
-  captions: CaptionedReelProps["captions"];
+  /** With word timings when the aligner ran (see align.ts). */
+  captions: Caption[];
 }
 
 /**
@@ -108,10 +110,12 @@ export async function renderReel(options: RenderReelOptions): Promise<RenderReel
     await extractWav(rawFootagePath, wavPath);
 
     onProgress?.("transcribing", 0.3);
-    const rawCaptions = await transcribeToCaptions(wavPath, {
+    const lineCaptions = await transcribeToCaptions(wavPath, {
       language: options.language,
       model: options.whisperModel,
     });
+    onProgress?.("aligning words", 0.5);
+    const rawCaptions = await addWordTimings(wavPath, lineCaptions);
     const captions = remapCaptionsToTrimmedTimeline(rawCaptions, keepSegments);
     await options.onTranscribed?.({ keepSegments, captions });
 
@@ -177,7 +181,7 @@ async function renderComposition(options: RerenderReelOptions & { outputPath: st
     const inputProps: CaptionedReelProps = {
       videoSrc: localFileServer.url,
       keepSegments,
-      captions,
+      captions: withoutWords(captions),
       highlightColor,
       textColor,
       title: title ?? "",

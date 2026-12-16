@@ -151,3 +151,39 @@ describe("requestCaptionRerender: keeping part of the reel and a title", () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 });
+
+describe("requestCaptionRerender: cutting single words", () => {
+  const w = (text: string, startMs: number, endMs: number) => ({ text, startMs, endMs });
+  const withWords = [
+    { ...caption("אממ שלום לכולם", 0, 2000), words: [w("אממ", 0, 600), w("שלום", 600, 1200), w("לכולם", 1200, 2000)] },
+    { ...caption(" זה שוק", 2000, 4500), words: [w("זה", 2000, 3000), w("שוק", 3000, 4500)] },
+    { ...caption(" תודה רבה", 4500, 6000), words: [w("תודה", 4500, 5200), w("רבה", 5200, 6000)] },
+  ];
+
+  it("saves the cut words as clip ranges and keeps every word for later", async () => {
+    const reel = await readyReel({ captions: withWords });
+
+    const row = await requestCaptionRerender(reel.id, {
+      texts: ["שלום לכולם", "זה שוק", "תודה רבה"],
+      keepWords: [
+        [false, true, true],
+        [true, true],
+        [true, false],
+      ],
+    });
+
+    expect(row.clipRanges).toEqual([{ startMs: 600, endMs: 5200 }]);
+    expect(row.captions!.map((c) => c.text)).toEqual(["שלום לכולם", " זה שוק", " תודה רבה"]);
+    expect(row.captions![0]!.words).toEqual(withWords[0]!.words);
+    expect(row.status).toBe("uploaded");
+  });
+
+  it("refuses word choices on a reel without word timings", async () => {
+    const reel = await readyReel();
+    await expect(
+      requestCaptionRerender(reel.id, { texts: ["a", "b", "c"], keepWords: [[true], [true], [false]] }),
+    ).rejects.toMatchObject({ status: 400 });
+    const [unchanged] = await db.select().from(reelItems).where(eq(reelItems.id, reel.id));
+    expect(unchanged!.status).toBe("ready_for_review");
+  });
+});
